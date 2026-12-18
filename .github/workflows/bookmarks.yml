@@ -53,7 +53,7 @@ jobs:
           uv run wonky screenshot "$BOOKMARK_URL" data/bookmarks/${BOOKMARK_ID}/screenshot.webp
           uv run trafilatura -u "$BOOKMARK_URL" --with-metadata --output-format "json" > data/bookmarks/${BOOKMARK_ID}/metadata.json
       - name: Add to artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bookmark-${{ steps.id.outputs.id }}
           path: data/bookmarks/${{ steps.id.outputs.id }}
