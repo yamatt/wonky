@@ -1,0 +1,117 @@
+name: Capture Bookmark
+
+on:
+  discussion:
+    types:
+      - created
+
+permissions:
+  contents: write
+  discussions: write
+
+jobs:
+  capture-and-update:
+    # Only run for your own GitHub username, and only when the title looks like a URL
+    if: startsWith(github.event.discussion.title, 'https://')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout main (scripts)
+        uses: actions/checkout@v7
+        with:
+          path: repo
+
+      - name: Checkout data branch (screenshots)
+        uses: actions/checkout@v7
+        with:
+          ref: data
+          path: data
+
+      - name: Install Python
+        uses: actions/setup-python@v7
+        with:
+          python-version-file: ".python-version"
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+
+      - name: Install Playwright Chromium
+        run: uv run playwright install --with-deps chromium
+      - name: Generate ID
+        id: id
+        env:
+          BOOKMARK_URL: ${{ github.event.discussion.title }}
+        run: |
+          sha256sum <<< "$BOOKMARK_URL" | awk '{print $1}' > bookmark_id.txt
+          echo "id=$(cat bookmark_id.txt)" >> $GITHUB_OUTPUT
+
+      - name: Capture screenshot
+        id: screenshot
+        env:
+          BOOKMARK_ID: ${{ steps.id.outputs.id }}
+        run: |
+          uv run wonky screenshot "$BOOKMARK_URL" data/bookmarks/${BOOKMARK_ID}/screenshot.webp
+          uv run trafilatura -u "$BOOKMARK_URL" --with-metadata --output-format "json" > data/bookmarks/${BOOKMARK_ID}/metadata.json
+      - name: Add to artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: bookmark-${{ steps.id.outputs.id }}
+          path: data/bookmarks/${{ steps.id.outputs.id }}
+      - name: Read metadata
+        id: metadata
+        env:
+          BOOKMARK_ID: ${{ steps.id.outputs.id }}
+        run: |
+          TITLE=$(jq -r '.title' data/bookmarks/${BOOKMARK_ID}/metadata.json)
+          DESCRIPTION=$(jq -r '.description' data/bookmarks/${BOOKMARK_ID}/metadata.json
+
+      - name: Commit and push screenshot to data branch
+        working-directory: data
+        env:
+          BOOKMARK_ID: ${{ steps.id.outputs.id }}
+        run: |
+          git config user.name "bookmark-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add "bookmarks/${BOOKMARK_ID}/screenshot.webp"
+          if git diff --staged --quiet; then
+            echo "Screenshot unchanged."
+            exit 0
+          fi
+          git commit -m "screenshot: ${BOOKMARK_ID} [skip ci]"
+          git push origin data
+
+      - name: Update Discussion title and body
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCUSSION_ID: ${{ github.event.discussion.node_id }}
+          REPO: ${{ github.repository }}
+          BOOKMARK_ID: ${{ steps.id.outputs.id }}
+          PAGE_URL: ${{ github.event.discussion.title }}
+          PAGE_TITLE: ${{ steps.metadata.outputs.title }}
+          PAGE_DESC: ${{ steps.metadata.outputs.description }}
+          ORIGINAL_BODY: ${{ github.event.discussion.body }}
+        run: |
+          IMG_BLOCK=""
+          if [ "$HAS_SCREENSHOT" = "true" ]; then
+            IMG_URL="https://raw.githubusercontent.com/${REPO}/data/bookmarks/${BOOKMARK_ID}/screenshot.webp"
+            IMG_BLOCK="![Screenshot of ${PAGE_TITLE}](${IMG_URL})"
+          fi
+
+          NOTES_BLOCK=""
+          if [ -n "$ORIGINAL_BODY" ]; then
+            NOTES_BLOCK=$(printf '\n---\n**Notes:**\n%s' "$ORIGINAL_BODY")
+          fi
+
+          BODY=$(printf '**Link:** [%s](%s)\n\n%s\n\n%s%s\n' \
+            "$PAGE_URL" "$PAGE_URL" "$IMG_BLOCK" "$PAGE_DESC" "$NOTES_BLOCK")
+
+          gh api graphql \
+            -f query='
+              mutation($id: ID!, $title: String!, $body: String!) {
+                updateDiscussion(input: {discussionId: $id, title: $title, body: $body}) {
+                  discussion { url }
+                }
+              }' \
+            -f id="$DISCUSSION_ID" \
+            -f title="$PAGE_TITLE" \
+            -f body="$BODY"
