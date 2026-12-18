@@ -26,4 +26,4 @@ jobs:
         uses: astral-sh/setup-uv@v10.4.2
       - name: Run linters
         run: |
-          uv run ruff check scripts
+          uv run ruff check src/wonky
