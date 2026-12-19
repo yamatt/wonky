@@ -15,7 +15,7 @@ updates:
     labels:
       - dependency
       - github-actions
-  - package-ecosystem: "uv" # See documentation for possible values
+  - package-ecosystem: "gomod" # See documentation for possible values
     directory: "/" # Location of package manifests
     schedule:
       interval: "weekly"
