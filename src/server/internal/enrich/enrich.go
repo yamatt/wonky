@@ -142,19 +142,40 @@ func (e *Enricher) run(ctx context.Context, id string) {
 	changed := false
 
 	// Submitted metadata wins: the extension and the add form know better than
-	// a scraper what the person meant to save.
-	if emptyField(meta, "title") || emptyField(meta, "description") {
+	// a scraper what the person meant to save. The article text is not part of
+	// that bargain — nobody submits it — so a page is fetched when any
+	// describable field is still missing, text included.
+	needText := !e.hasContent(ctx, id)
+	if emptyField(meta, "title") || emptyField(meta, "description") ||
+		emptyField(meta, "author") || emptyField(meta, "published") || needText {
+
 		info, err := e.FetchPageInfo(ctx, b.URL)
 		if err != nil {
 			e.log.Info("could not read page metadata", "id", id, "url", b.URL, "error", err)
 		} else {
-			if emptyField(meta, "title") && info.Title != "" {
-				meta["title"] = info.Title
+			for key, value := range map[string]string{
+				"title":       info.Title,
+				"description": info.Description,
+				"author":      info.Author,
+			} {
+				if emptyField(meta, key) && value != "" {
+					meta[key] = value
+					changed = true
+				}
+			}
+			if emptyField(meta, "published") && !info.Published.IsZero() {
+				meta["published"] = info.Published.UTC().Format(time.RFC3339)
 				changed = true
 			}
-			if emptyField(meta, "description") && info.Description != "" {
-				meta["description"] = info.Description
-				changed = true
+
+			// Article text lives in its own table, so it is saved here rather
+			// than folded into the metadata document.
+			if info.Text != "" {
+				if err := e.store.SetContent(ctx, id, info.Text); err != nil {
+					e.log.Error("could not save article text", "id", id, "error", err)
+				} else {
+					e.log.Debug("article text extracted", "id", id, "chars", len(info.Text))
+				}
 			}
 		}
 	}
@@ -183,6 +204,13 @@ func (e *Enricher) run(ctx context.Context, id string) {
 		return
 	}
 	e.log.Debug("bookmark enriched", "id", id)
+}
+
+// hasContent reports whether article text has already been extracted for a
+// bookmark. An error is treated as "no", so the worst case is a re-extraction.
+func (e *Enricher) hasContent(ctx context.Context, id string) bool {
+	text, err := e.store.Content(ctx, id)
+	return err == nil && text != ""
 }
 
 func emptyField(meta map[string]any, key string) bool {

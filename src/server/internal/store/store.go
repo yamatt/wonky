@@ -120,6 +120,20 @@ CREATE TABLE IF NOT EXISTS bookmark_tags (
 );
 CREATE INDEX IF NOT EXISTS bookmark_tags_tag ON bookmark_tags (tag);
 `,
+
+	// 3: extracted article text gets a table of its own.
+	//
+	// It does not belong in the metadata JSON: that document is read back out
+	// whole on every list query, and an article body is two orders of
+	// magnitude larger than the fields beside it. Kept here, a listing never
+	// pays for it and Phase 2 can index it without moving anything.
+	`
+CREATE TABLE IF NOT EXISTS bookmark_content (
+    bookmark_id TEXT PRIMARY KEY REFERENCES bookmarks (id) ON DELETE CASCADE,
+    text        TEXT NOT NULL,              -- Extracted article body, plain text
+    fetched_at  TEXT NOT NULL               -- ISO-8601 UTC timestamp
+);
+`,
 }
 
 // migrate brings the database up to the current schema version, running only
@@ -349,6 +363,52 @@ func (s *Store) Update(ctx context.Context, id string, p Patch) (Bookmark, error
 // enrichment does.
 func (s *Store) UpdateMetadata(ctx context.Context, id string, metadata json.RawMessage) (Bookmark, error) {
 	return s.Update(ctx, id, Patch{Metadata: metadata})
+}
+
+// SetContent stores the extracted article text for a bookmark, replacing any
+// previous extraction. A bookmark that has since been deleted is ignored
+// rather than reported: enrichment runs in the background, so the row going
+// away underneath it is expected rather than exceptional.
+func (s *Store) SetContent(ctx context.Context, id, text string) error {
+	// INSERT ... SELECT rather than VALUES: the select yields no row when the
+	// bookmark is gone, which skips the write instead of tripping the foreign
+	// key, and still takes the upsert branch when an extraction is replaced.
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO bookmark_content (bookmark_id, text, fetched_at)
+		      SELECT id, ?, ? FROM bookmarks WHERE id = ?
+		 ON CONFLICT (bookmark_id) DO UPDATE SET
+		      text = excluded.text,
+		      fetched_at = excluded.fetched_at`,
+		text, time.Now().UTC().Format(time.RFC3339), id)
+	if err != nil {
+		return fmt.Errorf("saving article text: %w", err)
+	}
+	return nil
+}
+
+// Content returns the extracted article text for a bookmark. A bookmark with
+// no extractable article returns an empty string and no error; only a missing
+// bookmark is ErrNotFound.
+func (s *Store) Content(ctx context.Context, id string) (string, error) {
+	var text string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT text FROM bookmark_content WHERE bookmark_id = ?`, id).Scan(&text)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		// Distinguish "no article" from "no bookmark".
+		var exists int
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT 1 FROM bookmarks WHERE id = ?`, id).Scan(&exists); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return "", ErrNotFound
+			}
+			return "", fmt.Errorf("reading article text: %w", err)
+		}
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("reading article text: %w", err)
+	}
+	return text, nil
 }
 
 // Delete removes a bookmark. Its tags go with it, by foreign key.

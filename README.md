@@ -11,8 +11,9 @@ laid out to accommodate them.
 
 ## What it does today
 
-- Save a URL from the web interface or the API, and have its title and
-  description fetched for you in the background.
+- Save a URL from the web interface or the API, and have its title,
+  description, author, publication date and article text extracted for you in
+  the background.
 - Optionally capture a screenshot through an external provider.
 - Browse bookmarks as a card grid; edit the title, notes and tags, or delete.
 - Tag bookmarks and filter by tag, from the UI or the API.
@@ -75,13 +76,27 @@ CREATE TABLE bookmark_tags (
     tag         TEXT NOT NULL,
     PRIMARY KEY (bookmark_id, tag)
 );
+
+CREATE TABLE bookmark_content (
+    bookmark_id TEXT PRIMARY KEY REFERENCES bookmarks (id) ON DELETE CASCADE,
+    text        TEXT NOT NULL,              -- Extracted article body, plain text
+    fetched_at  TEXT NOT NULL               -- ISO-8601 UTC
+);
 ```
 
 The split is deliberate: **what a person types is a column, what was fetched on
 their behalf is JSON.** Notes and tags get queried, counted and (in time)
-indexed for search, so they are stored properly. Title, description and
-screenshot path are only ever read back out whole, so they live in `metadata`
-and new ones need no migration.
+indexed for search, so they are stored properly. Title, description, author,
+publication date and screenshot path are only ever read back out whole, so they
+live in `metadata` and new ones need no migration.
+
+Article text is the exception that earns its own table. It is fetched rather
+than typed, so by that rule it belongs in `metadata` — but the metadata
+document is read back on every row of every listing, and an article body is two
+orders of magnitude larger than the fields beside it. Kept in
+`bookmark_content`, a listing never pays for it, and Phase 2 can build an FTS5
+index over it without moving anything. It is not currently exposed through the
+API.
 
 Tags are normalized on the way in — lower-cased, trimmed, spaces turned into
 hyphens — so `Read Later`, `read later` and `read-later` are one tag. The same
@@ -89,6 +104,58 @@ normalization is applied to `?tag=`, so the filter matches whatever you type.
 
 Schema changes run as numbered migrations tracked by SQLite's `user_version`,
 applied on startup. Upgrading an existing instance is just a deploy.
+
+## Reading a page
+
+Enrichment parses the fetched document with
+[`go-trafilatura`](https://github.com/markusmobius/go-trafilatura), a port of
+the Python [trafilatura](https://github.com/adbar/trafilatura) library, which
+reads `<meta>` tags, OpenGraph and JSON-LD together and extracts the article
+body with the boilerplate removed.
+
+It was chosen over a Readability port for two of the four fields. Across a
+sample of real pages, Readability found a publication date on three of eight
+where one existed against trafilatura's six, and returned bylines as the raw
+text of the byline element — `Written by Michael Larabel in Linux Kernel on 9
+Ma…` where trafilatura returns `Michael Larabel`. Readability's job is to
+render a reader view, not to fill in a metadata record.
+
+The cost is size: it adds about 19 MB to the binary, most of it one embedded
+language-identification model, taking it from roughly 20 MB to 40 MB. There is
+no build tag to shed it. That is bandwidth on deploy rather
+than memory at runtime, and the image is still a single static binary on
+`scratch`.
+
+Parsing goes through `golang.org/x/net/html`, which implements the WHATWG tree
+construction algorithm — the same error recovery a browser performs. Unclosed
+tags, misnested elements, `<p>` inside a `<table>` and documents truncated
+mid-attribute are repaired rather than rejected, so malformed input yields a
+partial answer instead of an error. Extraction returning nothing is not treated
+as a failed fetch: thin pages and error pages fall below its minimum content
+length while still having a perfectly good title, and a bookmark to one of
+those keeps it.
+
+Submitted metadata still wins. A title sent by the extension or the add form is
+never replaced by an extracted one; extraction only fills what is missing.
+
+### Two dates, deliberately
+
+A bookmark carries two unrelated dates, and conflating them loses information:
+
+| | | |
+| --- | --- | --- |
+| `created_at` | column | when the link was added to Wonky |
+| `metadata.published` | JSON | when the linked page says it was published |
+
+They can be years apart, and either may be the one you want. `created_at` is
+always present; `published` is absent whenever the page declares no date, which
+is common.
+
+The RSS feed's `pubDate` is `created_at`, not `published`. An item in this feed
+is "this was bookmarked", so dating a 2019 article to 2019 would file it as old
+news in a reader and most likely bury it. The interface shows `created_at` for
+the same reason; `published` is stored and served by the API but not yet
+displayed.
 
 ## Running it
 
@@ -352,7 +419,7 @@ src/server/main.go             entry point
 src/server/internal/api/       handlers, routing, generated server interface
 src/server/internal/auth/      Pocket ID OIDC flow, session cookie, requireAuth
 src/server/internal/config/    environment configuration
-src/server/internal/enrich/    background title, description and screenshot fetching
+src/server/internal/enrich/    background metadata, article text and screenshot fetching
 src/server/internal/feed/      RSS rendering
 src/server/internal/store/     SQLite schema and queries
 src/server/internal/web/       //go:embed of the built interface

@@ -243,6 +243,18 @@ export interface components {
         Metadata: {
             title?: string;
             description?: string;
+            /**
+             * @description Byline as extracted from the page, where it declares one. Absent
+             *     when the page names no author.
+             */
+            author?: string;
+            /**
+             * Format: date-time
+             * @description ISO-8601 UTC. When the page declares a publication date, which is
+             *     not the same as when the bookmark was saved. Absent when the page
+             *     declares none.
+             */
+            published?: string;
             /** @description Path of a capture made by the Firefox extension, if any. */
             screenshot_path?: string;
         } & {
