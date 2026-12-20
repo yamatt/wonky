@@ -2,6 +2,7 @@ package enrich
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -330,6 +331,95 @@ func TestEnrichmentDerivesExcerptWhenPageHasNoDescription(t *testing.T) {
 	}
 	if len([]rune(excerpt)) > 1001 {
 		t.Errorf("excerpt is %d runes, want it capped near 1000", len([]rune(excerpt)))
+	}
+}
+
+// TestEnrichmentRecordsWordCount checks that a fetched article's length is
+// recorded, which the interface turns into a reading time.
+func TestEnrichmentRecordsWordCount(t *testing.T) {
+	// Distinct paragraphs: extraction drops repeated ones as boilerplate.
+	var body strings.Builder
+	for p := 0; p < 10; p++ {
+		body.WriteString("<p>")
+		for w := 0; w < 100; w++ {
+			fmt.Fprintf(&body, "word%d ", p*100+w)
+		}
+		body.WriteString("</p>\n")
+	}
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		io.WriteString(w, `<!doctype html><html><head><title>Long read</title></head>
+			<body><article>`+body.String()+`</article></body></html>`)
+	}))
+	defer page.Close()
+
+	meta := enrichOne(t, page.URL)
+
+	// JSON numbers decode as float64.
+	words, ok := meta["word_count"].(float64)
+	if !ok {
+		t.Fatalf("word_count = %v, want a number", meta["word_count"])
+	}
+	// 10 paragraphs of 100 words; extraction may trim at the edges, but not
+	// by much.
+	if words < 900 || words > 1000 {
+		t.Errorf("word_count = %v, want about 1000", words)
+	}
+}
+
+// TestBackfillWordCounts covers bookmarks whose article was extracted before
+// word counts were recorded: they get one from the stored text, with nothing
+// fetched, and the rest of their metadata is left alone.
+func TestBackfillWordCounts(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{BaseURL: "http://wonky.test", MediaDir: filepath.Join(dir, "media"), Version: "test"}
+	st, err := store.Open(t.Context(), filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatalf("opening store: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	save := func(url, metadata, text string) string {
+		t.Helper()
+		id := store.IDForURL(url)
+		if _, _, err := st.Upsert(t.Context(), store.Bookmark{
+			ID: id, URL: url, Metadata: json.RawMessage(metadata), CreatedAt: time.Now().UTC(),
+		}, func(existing json.RawMessage) (json.RawMessage, error) { return existing, nil }); err != nil {
+			t.Fatalf("saving bookmark: %v", err)
+		}
+		if text != "" {
+			if err := st.SetContent(t.Context(), id, text); err != nil {
+				t.Fatalf("saving content: %v", err)
+			}
+		}
+		return id
+	}
+	old := save("https://example.com/old", `{"title":"Old"}`, "one two three four five")
+	counted := save("https://example.com/counted", `{"title":"Counted","word_count":42}`, "just two")
+	bare := save("https://example.com/bare", `{"title":"Bare"}`, "")
+
+	New(cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil))).BackfillWordCounts(t.Context())
+
+	read := func(id string) map[string]any {
+		t.Helper()
+		b, err := st.Get(t.Context(), id)
+		if err != nil {
+			t.Fatalf("reading bookmark: %v", err)
+		}
+		var meta map[string]any
+		if err := json.Unmarshal(b.Metadata, &meta); err != nil {
+			t.Fatalf("decoding metadata: %v", err)
+		}
+		return meta
+	}
+	if m := read(old); m["word_count"] != float64(5) || m["title"] != "Old" {
+		t.Errorf("old bookmark metadata = %v, want word_count 5 and its title kept", m)
+	}
+	if m := read(counted); m["word_count"] != float64(42) {
+		t.Errorf("counted bookmark word_count = %v, want 42 left as it was", m["word_count"])
+	}
+	if m := read(bare); m["word_count"] != nil {
+		t.Errorf("bookmark with no article got word_count %v", m["word_count"])
 	}
 }
 

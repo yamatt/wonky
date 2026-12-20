@@ -515,6 +515,29 @@ func (s *Store) SetContent(ctx context.Context, id, text string) error {
 	return nil
 }
 
+// MissingMetadata lists the bookmarks that have extracted article text but
+// whose metadata document lacks the given top-level key.
+func (s *Store) MissingMetadata(ctx context.Context, key string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT b.id FROM bookmarks b
+		   JOIN bookmark_content c ON c.bookmark_id = b.id
+		  WHERE json_type(b.metadata, '$.' || ?) IS NULL
+		  ORDER BY b.id`, key)
+	if err != nil {
+		return nil, fmt.Errorf("listing bookmarks: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("reading bookmark id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // Content returns the extracted article text for a bookmark. A bookmark with
 // no extractable article returns an empty string and no error; only a missing
 // bookmark is ErrNotFound.

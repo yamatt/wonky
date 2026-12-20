@@ -89,6 +89,7 @@ func run() error {
 
 	enricher := enrich.New(cfg, st, log)
 	enricher.Announce(fediverse)
+	enricher.BackfillWordCounts(ctx)
 	enricher.Start(ctx, enrichWorkers)
 	defer enricher.Stop()
 

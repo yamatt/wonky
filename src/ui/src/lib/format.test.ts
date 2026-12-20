@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { domainOf, formatDate, formatDateTime } from "./format";
+import { domainOf, formatDate, formatDateTime, readingTime, WORDS_PER_MINUTE } from "./format";
 
 describe("domainOf", () => {
   it("returns the host of a URL", () => {
@@ -47,5 +47,30 @@ describe("formatDateTime", () => {
 
   it("returns an empty string for an invalid timestamp", () => {
     expect(formatDateTime("nope")).toBe("");
+  });
+});
+
+describe("readingTime", () => {
+  it("is empty when the length is unknown", () => {
+    expect(readingTime(undefined)).toBe("");
+    expect(readingTime(null)).toBe("");
+    expect(readingTime(0)).toBe("");
+    expect(readingTime(-5)).toBe("");
+    expect(readingTime(Number.NaN)).toBe("");
+  });
+
+  it("is never less than a minute", () => {
+    expect(readingTime(1)).toBe("1 min read");
+    expect(readingTime(50)).toBe("1 min read");
+  });
+
+  it("rounds to the nearest minute", () => {
+    expect(readingTime(WORDS_PER_MINUTE * 4)).toBe("4 min read");
+    expect(readingTime(WORDS_PER_MINUTE * 4.4)).toBe("4 min read");
+    expect(readingTime(WORDS_PER_MINUTE * 4.6)).toBe("5 min read");
+  });
+
+  it("handles long reads", () => {
+    expect(readingTime(WORDS_PER_MINUTE * 60)).toBe("60 min read");
   });
 });

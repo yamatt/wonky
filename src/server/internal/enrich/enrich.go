@@ -215,6 +215,13 @@ func (e *Enricher) run(ctx context.Context, j job) {
 				}
 			}
 
+			// How long the article is, from which the interface estimates a
+			// reading time. Replaced whenever the text is, so the two agree.
+			if info.Words > 0 {
+				meta["word_count"] = info.Words
+				changed = true
+			}
+
 			// Article text lives in its own table, so it is saved here rather
 			// than folded into the metadata document.
 			if info.Text != "" {
@@ -224,6 +231,15 @@ func (e *Enricher) run(ctx context.Context, j job) {
 					e.log.Debug("article text extracted", "id", id, "chars", len(info.Text))
 				}
 			}
+		}
+	}
+
+	// A bookmark whose article was extracted on an earlier run, and so was not
+	// fetched this time, still gets a word count from the stored text.
+	if _, ok := meta["word_count"]; !ok {
+		if words := e.storedWordCount(ctx, id); words > 0 {
+			meta["word_count"] = words
+			changed = true
 		}
 	}
 
@@ -273,6 +289,61 @@ func (e *Enricher) announce(ctx context.Context, j job) {
 		return
 	}
 	e.announcer.AnnounceCreate(ctx, b)
+}
+
+// storedWordCount counts the words in a bookmark's stored article text. An
+// error counts as no text, so the worst case is a card with no reading time.
+func (e *Enricher) storedWordCount(ctx context.Context, id string) int {
+	text, err := e.store.Content(ctx, id)
+	if err != nil {
+		return 0
+	}
+	return CountWords(text)
+}
+
+// BackfillWordCounts gives a word count to every bookmark whose article text
+// was extracted before word counts were recorded. Call it before Start: it
+// rewrites metadata documents, and must not race a worker doing the same.
+//
+// Counting stored text is quick and needs no network, so this does not go
+// through the queue, which would fetch every page again.
+func (e *Enricher) BackfillWordCounts(ctx context.Context) {
+	ids, err := e.store.MissingMetadata(ctx, "word_count")
+	if err != nil {
+		e.log.Error("could not list bookmarks needing a word count", "error", err)
+		return
+	}
+	filled := 0
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		words := e.storedWordCount(ctx, id)
+		if words == 0 {
+			continue
+		}
+		b, err := e.store.Get(ctx, id)
+		if err != nil {
+			continue
+		}
+		var meta map[string]any
+		if err := json.Unmarshal(b.Metadata, &meta); err != nil || meta == nil {
+			meta = map[string]any{}
+		}
+		meta["word_count"] = words
+		encoded, err := json.Marshal(meta)
+		if err != nil {
+			continue
+		}
+		if _, err := e.store.UpdateMetadata(ctx, id, encoded); err != nil {
+			e.log.Error("could not save word count", "id", id, "error", err)
+			continue
+		}
+		filled++
+	}
+	if filled > 0 {
+		e.log.Info("backfilled word counts", "bookmarks", filled)
+	}
 }
 
 // hasContent reports whether article text has already been extracted for a

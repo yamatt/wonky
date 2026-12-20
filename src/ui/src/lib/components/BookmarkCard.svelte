@@ -5,7 +5,7 @@
     RequestFailed,
     type Bookmark,
   } from "../api/client";
-  import { domainOf, formatDate, formatDateTime } from "../format";
+  import { domainOf, formatDate, formatDateTime, readingTime } from "../format";
   import { renderNotes } from "../markdown";
   import { formatTags, parseTags } from "../tags";
 
@@ -45,6 +45,12 @@
   const tags = $derived(bookmark.tags ?? []);
   const screenshot = $derived(bookmark.metadata.screenshot_path ?? "");
   const favicon = $derived(bookmark.metadata.favicon_path ?? "");
+  const readTime = $derived(readingTime(bookmark.metadata.word_count));
+  const wordCountTitle = $derived(
+    bookmark.metadata.word_count
+      ? `About ${bookmark.metadata.word_count.toLocaleString()} words`
+      : "",
+  );
 
   function startEditing() {
     draftTitle = bookmark.metadata.title ?? "";
@@ -126,6 +132,14 @@
       <time datetime={bookmark.created_at} title={formatDateTime(bookmark.created_at)}>
         {formatDate(bookmark.created_at)}
       </time>
+      {#if readTime}
+        <!-- The separator travels with the reading time, so a narrow card
+             wraps the pair onto the next line rather than leaving a dot at
+             the end of this one. -->
+        <span class="read-time" title={wordCountTitle}
+          ><span aria-hidden="true">·</span> {readTime}</span
+        >
+      {/if}
     </p>
 
     {#if bookmark.snippet?.length}
@@ -265,6 +279,12 @@
 
   .domain {
     font-variant-numeric: tabular-nums;
+  }
+
+  .read-time {
+    display: inline-flex;
+    gap: 0.4rem;
+    white-space: nowrap;
   }
 
   .favicon {

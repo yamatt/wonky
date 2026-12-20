@@ -331,6 +331,15 @@ export interface components {
              */
             published?: string;
             /**
+             * @description How many words the article holds, counted when its text was
+             *     extracted. Chinese and Japanese characters count one word each,
+             *     since those languages do not put spaces between words. For a
+             *     reading-time estimate: a client divides by a reading speed rather
+             *     than the server picking one. Absent when no article text could be
+             *     extracted.
+             */
+            word_count?: number;
+            /**
              * @description Path of the site's cached favicon, for example
              *     `/media/icons/a1b2c3d4e5f6.png`. Shared by every bookmark from the
              *     same host, since a favicon belongs to a site rather than a page.

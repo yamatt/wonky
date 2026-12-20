@@ -26,3 +26,21 @@ export function formatDateTime(iso: string): string {
   if (Number.isNaN(date.getTime())) return "";
   return date.toLocaleString();
 }
+
+/**
+ * Words a minute for the reading-time estimate: the average silent reading
+ * speed for non-fiction found across studies of adult readers (Brysbaert,
+ * 2019). An estimate for a typical reader, not a promise to any one of them.
+ */
+export const WORDS_PER_MINUTE = 238;
+
+/**
+ * An approximate reading time for an article of the given length, e.g.
+ * "4 min read". Never less than a minute, since "0 min" reads as nothing to
+ * read. Empty when the length is unknown.
+ */
+export function readingTime(words: number | undefined | null): string {
+  if (!words || !Number.isFinite(words) || words <= 0) return "";
+  const minutes = Math.max(1, Math.round(words / WORDS_PER_MINUTE));
+  return `${minutes} min read`;
+}

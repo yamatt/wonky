@@ -89,6 +89,9 @@ type PageInfo struct {
 	Author      string
 	Published   time.Time
 	Text        string
+	// Words is how many words the extracted article holds, counted before
+	// Text is capped, so a very long article is not reported as short.
+	Words int
 	// IconURL is the page's favicon, resolved against the document. Empty when
 	// the page declares none, in which case the site's /favicon.ico is worth
 	// trying: plenty of sites still rely on that convention alone.
@@ -244,6 +247,7 @@ func extract(r io.Reader, pageURL *url.URL) (PageInfo, error) {
 			info.Published = res.Metadata.Date
 		}
 		info.Text = res.ContentText
+		info.Words = CountWords(res.ContentText)
 	}
 	// A failed extraction is not a failed fetch. Thin pages — link dumps,
 	// error pages, anything shorter than the extractor's own threshold —

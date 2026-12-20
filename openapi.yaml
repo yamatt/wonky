@@ -490,6 +490,16 @@ components:
             ISO-8601 UTC. When the page declares a publication date, which is
             not the same as when the bookmark was saved. Absent when the page
             declares none.
+        word_count:
+          type: integer
+          minimum: 1
+          description: |
+            How many words the article holds, counted when its text was
+            extracted. Chinese and Japanese characters count one word each,
+            since those languages do not put spaces between words. For a
+            reading-time estimate: a client divides by a reading speed rather
+            than the server picking one. Absent when no article text could be
+            extracted.
         favicon_path:
           type: string
           description: |
