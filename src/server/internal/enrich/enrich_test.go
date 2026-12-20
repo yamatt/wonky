@@ -85,3 +85,32 @@ func TestEmptyField(t *testing.T) {
 		}
 	}
 }
+
+// TestPlausibleAuthor covers the byline filter: a page that links its social
+// profiles rather than naming an author must not be credited to the platform.
+func TestPlausibleAuthor(t *testing.T) {
+	rejected := []string{
+		"", "   ", "Mastodon", "mastodon", "MASTODON", "Twitter", "RSS",
+		"Email", "subscribe", "Unknown", "null", "admin",
+		"https://infosec.exchange/@briankrebs",
+		"<script>alert(1)</script>",
+	}
+	for _, a := range rejected {
+		if plausibleAuthor(a) {
+			t.Errorf("plausibleAuthor(%q) = true, want it refused", a)
+		}
+	}
+
+	accepted := []string{
+		"Brian Krebs", "Grace Hopper", "Ada Lovelace",
+		"Robert Griesemer; Ian Lance Taylor",
+		"Ada Mastodon",   // a real name that contains a platform name
+		"Mastodon Jones", // likewise
+		"Jean-Luc Picard", "李雷", "O'Brien",
+	}
+	for _, a := range accepted {
+		if !plausibleAuthor(a) {
+			t.Errorf("plausibleAuthor(%q) = false, want it accepted", a)
+		}
+	}
+}

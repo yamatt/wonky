@@ -34,6 +34,48 @@ const maxImageBytes = 8 << 20 // 8 MiB
 // pathological documents rather than a normal trim.
 const maxTextBytes = 1 << 20 // 1 MiB
 
+// nonAuthors are link texts that extraction mistakes for a byline.
+//
+// A page that names no author but links its social profiles — usually with
+// rel="me", which is a legitimate author signal — gets the *text* of that link
+// read as the byline. krebsonsecurity.com has no author metadata at all and a
+// footer reading `<a rel="me" href="...">Mastodon</a>`, so every article there
+// came back authored by "Mastodon". A wrong byline is worse than none, so these
+// are refused.
+//
+// Matching is on the whole value, case-insensitively: a real person called
+// "Mastodon" is unlikely, but an article legitimately bylined "Ada Mastodon"
+// must still come through.
+var nonAuthors = []string{
+	"mastodon", "twitter", "x", "bluesky", "facebook", "instagram",
+	"linkedin", "github", "gitlab", "youtube", "tiktok", "threads",
+	"rss", "feed", "atom", "email", "e-mail", "mail", "contact",
+	"subscribe", "newsletter", "about", "home", "admin", "administrator",
+	"share", "follow", "me", "author", "staff", "editor", "unknown",
+	"null", "undefined",
+}
+
+// plausibleAuthor rejects the link texts above, and anything that is clearly
+// not a name.
+func plausibleAuthor(author string) bool {
+	trimmed := strings.TrimSpace(author)
+	if trimmed == "" {
+		return false
+	}
+	folded := strings.ToLower(trimmed)
+	for _, bad := range nonAuthors {
+		if folded == bad {
+			return false
+		}
+	}
+	// A byline is a name, not a sentence or a URL.
+	if strings.Contains(folded, "http://") || strings.Contains(folded, "https://") ||
+		strings.ContainsAny(trimmed, "<>{}") {
+		return false
+	}
+	return true
+}
+
 // PageInfo is what could be read from a page. Any field may be empty: pages
 // that carry no author, no date or no extractable article are ordinary.
 type PageInfo struct {
@@ -117,7 +159,7 @@ func extract(r io.Reader, pageURL *url.URL) (PageInfo, error) {
 		if v := strings.TrimSpace(res.Metadata.Description); v != "" {
 			info.Description = v
 		}
-		if v := strings.TrimSpace(res.Metadata.Author); v != "" {
+		if v := strings.TrimSpace(res.Metadata.Author); plausibleAuthor(v) {
 			info.Author = v
 		}
 		if !res.Metadata.Date.IsZero() {
@@ -218,7 +260,9 @@ func scanHead(doc *html.Node) PageInfo {
 	case metaDesc != "":
 		info.Description = metaDesc
 	}
-	info.Author = author
+	if plausibleAuthor(author) {
+		info.Author = author
+	}
 	if pubDate != "" {
 		for _, layout := range []string{
 			time.RFC3339, "2006-01-02T15:04:05Z0700", "2006-01-02 15:04:05", "2006-01-02",

@@ -68,7 +68,8 @@ replace or clear either.
 CREATE TABLE bookmarks (
     id         TEXT PRIMARY KEY,           -- first 12 chars of SHA-256(url)
     url        TEXT NOT NULL UNIQUE,
-    metadata   TEXT NOT NULL DEFAULT '{}', -- JSON: title, description, screenshot_path
+    metadata   TEXT NOT NULL DEFAULT '{}', -- JSON: title, description, author,
+                                           -- published, screenshot_path
     notes      TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL               -- ISO-8601 UTC
 );
@@ -146,6 +147,17 @@ those keeps it.
 
 Submitted metadata still wins. A title sent by the extension or the add form is
 never replaced by an extracted one; extraction only fills what is missing.
+
+### Bylines that are not names
+
+Bylines are filtered before they are kept. A page that names no author but
+links its social profiles — usually with `rel="me"`, which is a legitimate
+author signal — otherwise has the *text* of that link read as its byline:
+krebsonsecurity.com has no author metadata and a footer reading `<a rel="me"
+...>Mastodon</a>`, so every article there came back written by "Mastodon". A
+wrong byline is worse than none, so platform names, URLs and the like are
+refused and the field is simply left empty. The match is on the whole value, so
+a real person called "Ada Mastodon" still comes through.
 
 ### Two dates, deliberately
 
