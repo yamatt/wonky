@@ -2,7 +2,14 @@ name: Deploy
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+    paths:
+      - "src/**"
+      - "Dockerfile"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/deploy.yml"
   # auto-merge.yml triggers this after merging a Dependabot PR.
   workflow_dispatch:
 
