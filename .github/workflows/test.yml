@@ -41,12 +41,17 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 25
           cache: npm
-          cache-dependency-path: src/ui/package-lock.json
+          cache-dependency-path: |
+            src/ui/package-lock.json
+            src/ui/tools/openapi-codegen/package-lock.json
 
       - run: npm ci
         working-directory: src/ui
+
+      - run: npm ci
+        working-directory: src/ui/tools/openapi-codegen
 
       # The spec is the source of truth, so a drifted checkout is a failure.
       - name: Regenerate from the spec
@@ -90,7 +95,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 25
           cache: npm
           cache-dependency-path: src/ui/package-lock.json
 

@@ -45,6 +45,27 @@ updates:
     labels:
       - dependency
       - javascript
+  - package-ecosystem: "npm"
+    directory: "/src/ui/tools/openapi-codegen" # openapi-typescript toolchain
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    assignees:
+      - yamatt
+    groups:
+      minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    # openapi-typescript 7.x uses the TypeScript 5 compiler API (ts.factory),
+    # which TypeScript 7 removed, so a major bump here breaks `npm run
+    # generate`. Lift this once openapi-typescript supports TypeScript 7.
+    ignore:
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+    labels:
+      - dependency
+      - javascript
   - package-ecosystem: "docker"
     directory: "/" # Dockerfile base images
     schedule:

@@ -1,0 +1,10 @@
+{
+  "name": "wonky-openapi-codegen",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Isolated home for openapi-typescript, which needs the TypeScript 5 compiler API (ts.factory) that TypeScript 7 removed. Keeping it here lets the interface itself stay on TypeScript 7.",
+  "devDependencies": {
+    "openapi-typescript": "^7.13.0",
+    "typescript": "^5.9.3"
+  }
+}

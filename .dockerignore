@@ -6,7 +6,7 @@
 
 # Built artefacts: the image builds its own.
 src/server/internal/web/dist
-src/ui/node_modules
+**/node_modules
 src/ui/.svelte-kit
 media
 *.db

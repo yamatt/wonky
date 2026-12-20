@@ -191,12 +191,12 @@
 
   {#if tags.length > 0}
     <nav class="filters" aria-label="Filter by tag">
-      <button class:active={activeTag === ""} onclick={() => filterBy("")}>
+      <button class={{ active: activeTag === "" }} onclick={() => filterBy("")}>
         All
       </button>
       {#each tags as tag (tag.tag)}
         <button
-          class:active={activeTag === tag.tag}
+          class={{ active: activeTag === tag.tag }}
           onclick={() => filterBy(tag.tag)}
           aria-pressed={activeTag === tag.tag}
         >

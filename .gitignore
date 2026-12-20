@@ -8,7 +8,7 @@
 !/src/server/internal/web/dist/.gitkeep
 
 # Node
-src/ui/node_modules/
+**/node_modules/
 src/ui/.vite/
 
 # Local data

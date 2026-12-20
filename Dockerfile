@@ -8,6 +8,12 @@ WORKDIR /build/src/ui
 COPY src/ui/package.json src/ui/package-lock.json ./
 RUN npm ci
 
+# openapi-typescript needs the TypeScript 5 compiler API, so it lives in its
+# own package with its own TypeScript. See src/ui/tools/openapi-codegen.
+COPY src/ui/tools/openapi-codegen/package.json \
+     src/ui/tools/openapi-codegen/package-lock.json ./tools/openapi-codegen/
+RUN npm ci --prefix tools/openapi-codegen
+
 COPY openapi.yaml /build/openapi.yaml
 COPY src/ui/ ./
 # Regenerating here keeps the client types honest: if openapi.yaml and the
