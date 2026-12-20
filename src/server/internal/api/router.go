@@ -38,6 +38,7 @@ func (s *Server) Router(spa fs.FS) http.Handler {
 	// Routed by hand: net/http patterns cannot express a wildcard that is only
 	// part of a path segment, which "/media/{id}.webp" needs.
 	mux.HandleFunc("GET /media/", s.serveScreenshot)
+	mux.HandleFunc("GET /media/icons/", s.serveFavicon)
 
 	// Federation registers on the bare mux, so the inbox does not pass through
 	// requireAuth: a remote server proves itself with an HTTP signature over
@@ -51,6 +52,60 @@ func (s *Server) Router(spa fs.FS) http.Handler {
 	mux.Handle("/", spaHandler(spa, s.log))
 
 	return s.withCommonHeaders(s.withCORS(mux))
+}
+
+// serveFavicon serves a site's cached favicon for /media/icons/{site}.png.
+func (s *Server) serveFavicon(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimPrefix(r.URL.Path, "/media/icons/")
+	key := strings.TrimSuffix(name, ".png")
+
+	// The key comes from the URL and is about to be joined to a path, so it
+	// must be exactly what this service generates and nothing else.
+	if key == name || !validSiteKey(key) {
+		http.NotFound(w, r)
+		return
+	}
+
+	f, err := os.Open(enrich.IconPath(s.cfg.MediaDir, key))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+
+	if ct := sniffImageType(f); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		s.internal(w, "reading favicon", err)
+		return
+	}
+
+	hardenMedia(w)
+	// A site's icon changes rarely, and a stale one is a cosmetic problem
+	// rather than a correctness one.
+	w.Header().Set("Cache-Control", "public, max-age=604800")
+	http.ServeContent(w, r, key+".png", info.ModTime(), f)
+}
+
+// validSiteKey reports whether a path segment is one of this service's own
+// site keys: twelve lower-case hex characters, nothing else.
+func validSiteKey(key string) bool {
+	if len(key) != 12 {
+		return false
+	}
+	for _, c := range key {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // hardenMedia locks down a cached image response.

@@ -39,6 +39,7 @@
   const notes = $derived(bookmark.notes?.trim() ?? "");
   const tags = $derived(bookmark.tags ?? []);
   const screenshot = $derived(bookmark.metadata.screenshot_path ?? "");
+  const favicon = $derived(bookmark.metadata.favicon_path ?? "");
 
   function startEditing() {
     draftTitle = bookmark.metadata.title ?? "";
@@ -102,6 +103,19 @@
     </h2>
 
     <p class="meta">
+      {#if favicon}
+        <!-- Decorative: the domain is right beside it in text. A site whose
+             icon has gone away should leave the line tidy, not a broken image. -->
+        <img
+          class="favicon"
+          src={favicon}
+          alt=""
+          width="16"
+          height="16"
+          loading="lazy"
+          onerror={(e) => ((e.currentTarget as HTMLImageElement).style.display = "none")}
+        />
+      {/if}
       <span class="domain">{domainOf(bookmark.url)}</span>
       <span aria-hidden="true">·</span>
       <time datetime={bookmark.created_at} title={formatDateTime(bookmark.created_at)}>
@@ -244,6 +258,19 @@
 
   .domain {
     font-variant-numeric: tabular-nums;
+  }
+
+  .favicon {
+    width: 16px;
+    height: 16px;
+    border-radius: 3px;
+    object-fit: contain;
+    /* .meta is a flex row, where vertical-align does nothing. */
+    align-self: center;
+    flex: none;
+    /* Many favicons are designed for a white page; this keeps a dark one from
+       disappearing into a dark background without washing the icon out. */
+    background: var(--surface-sunken);
   }
 
   .description {

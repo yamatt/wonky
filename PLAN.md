@@ -127,6 +127,11 @@ left to Phase 2 as planned.
     opening 1000 characters of its article are kept as a separate `excerpt`
     field — not folded into `description`, which is syndicated to RSS and
     federated to ActivityPub.
+  * Download each site's favicon and cache it on disk, keyed by host rather
+    than by bookmark, so one download serves every bookmark from that site.
+    Served at `GET /media/icons/{key}.png` and recorded as
+    `metadata.favicon_path`. Not in the original plan; added because a card
+    without one reads as a wall of text.
   * Pluggable external screenshot provider (e.g., Thum.io / ScreenshotOne / Firecrawl) via env var; save cached WebP/PNG to local disk and serve at `GET /media/{id}.webp`. (S3-compatible storage not built.)
 
 ### Frontend (`Svelte` + `Vite` + `TypeScript`)

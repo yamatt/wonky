@@ -13,3 +13,4 @@ output-options:
   # stays in the contract and is routed by hand in router.go.
   exclude-operation-ids:
     - getScreenshot
+    - getFavicon

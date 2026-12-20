@@ -324,6 +324,38 @@ paths:
               schema:
                 type: string
 
+  /media/icons/{site}.png:
+    get:
+      tags: [system]
+      operationId: getFavicon
+      summary: Favicon cached for a site
+      description: |
+        Served from the media directory. A favicon belongs to a site rather
+        than to a bookmark, so one file is shared by every bookmark from that
+        host and `{site}` identifies the host, not a bookmark.
+
+        The response carries the stored image's own content type, which is
+        whatever the site published — commonly PNG or ICO, sometimes SVG — so
+        the `.png` in the path is a name rather than a promise.
+      parameters:
+        - name: site
+          in: path
+          required: true
+          description: Opaque site identifier, as found in `metadata.favicon_path`.
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{12}$'
+      responses:
+        '200':
+          description: The favicon.
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: No favicon has been cached for this site.
+
   /media/{id}.webp:
     get:
       tags: [system]
@@ -455,6 +487,13 @@ components:
             ISO-8601 UTC. When the page declares a publication date, which is
             not the same as when the bookmark was saved. Absent when the page
             declares none.
+        favicon_path:
+          type: string
+          description: |
+            Path of the site's cached favicon, for example
+            `/media/icons/a1b2c3d4e5f6.png`. Shared by every bookmark from the
+            same host, since a favicon belongs to a site rather than a page.
+            Absent when none could be fetched.
         screenshot_path:
           type: string
           description: Path of a capture made by the Firefox extension, if any.

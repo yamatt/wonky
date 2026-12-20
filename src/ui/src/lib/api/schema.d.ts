@@ -204,6 +204,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/media/icons/{site}.png": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Favicon cached for a site
+         * @description Served from the media directory. A favicon belongs to a site rather
+         *     than to a bookmark, so one file is shared by every bookmark from that
+         *     host and `{site}` identifies the host, not a bookmark.
+         *
+         *     The response carries the stored image's own content type, which is
+         *     whatever the site published — commonly PNG or ICO, sometimes SVG — so
+         *     the `.png` in the path is a name rather than a promise.
+         */
+        get: operations["getFavicon"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/media/{id}.webp": {
         parameters: {
             query?: never;
@@ -304,6 +330,13 @@ export interface components {
              *     declares none.
              */
             published?: string;
+            /**
+             * @description Path of the site's cached favicon, for example
+             *     `/media/icons/a1b2c3d4e5f6.png`. Shared by every bookmark from the
+             *     same host, since a favicon belongs to a site rather than a page.
+             *     Absent when none could be fetched.
+             */
+            favicon_path?: string;
             /** @description Path of a capture made by the Firefox extension, if any. */
             screenshot_path?: string;
         } & {
@@ -784,6 +817,36 @@ export interface operations {
                 content: {
                     "application/rss+xml": string;
                 };
+            };
+        };
+    };
+    getFavicon: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque site identifier, as found in `metadata.favicon_path`. */
+                site: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The favicon. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": string;
+                };
+            };
+            /** @description No favicon has been cached for this site. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

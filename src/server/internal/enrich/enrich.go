@@ -204,6 +204,17 @@ func (e *Enricher) run(ctx context.Context, j job) {
 				}
 			}
 
+			// The site's favicon. Cached per site rather than per bookmark,
+			// so this is usually a stat and nothing more.
+			if emptyField(meta, "favicon_path") {
+				if path, err := e.fetchIcon(ctx, b.URL, info.IconURL); err != nil {
+					e.log.Debug("could not fetch favicon", "id", id, "url", b.URL, "error", err)
+				} else {
+					meta["favicon_path"] = path
+					changed = true
+				}
+			}
+
 			// Article text lives in its own table, so it is saved here rather
 			// than folded into the metadata document.
 			if info.Text != "" {

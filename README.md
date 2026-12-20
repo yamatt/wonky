@@ -14,6 +14,7 @@ it.
 - Save a URL from the web interface or the API, and have its title,
   description, author, publication date and article text extracted for you in
   the background.
+- Show each site's favicon, downloaded once per host and cached on disk.
 - Optionally capture a screenshot through an external provider.
 - Browse bookmarks as a card grid; edit the title, notes and tags, or delete.
 - Tag bookmarks and filter by tag, from the UI or the API.
@@ -69,7 +70,8 @@ CREATE TABLE bookmarks (
     id         TEXT PRIMARY KEY,           -- first 12 chars of SHA-256(url)
     url        TEXT NOT NULL UNIQUE,
     metadata   TEXT NOT NULL DEFAULT '{}', -- JSON: title, description, author,
-                                           -- published, excerpt, screenshot_path
+                                           -- published, excerpt, screenshot_path,
+                                           -- favicon_path
     notes      TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL               -- ISO-8601 UTC
 );
@@ -96,9 +98,9 @@ CREATE VIRTUAL TABLE bookmark_search USING fts5 (   -- the full-text index
 The split is deliberate: **what a person types is a column, what was fetched on
 their behalf is JSON.** Notes and tags get queried, counted and (in time)
 indexed for search, so they are stored properly. Title, description, author,
-publication date, excerpt and screenshot path are only ever read back out
-whole, so they live in `metadata` and new ones need no migration — `excerpt`
-was added without one.
+publication date, excerpt and the screenshot and favicon paths are only ever
+read back out whole, so they live in `metadata` and new ones need no
+migration — `excerpt` and `favicon_path` were both added without one.
 
 Article text is the exception that earns its own table. It is fetched rather
 than typed, so by that rule it belongs in `metadata` — but the metadata
@@ -213,6 +215,44 @@ is "this was bookmarked", so dating a 2019 article to 2019 would file it as old
 news in a reader and most likely bury it. The interface shows `created_at` for
 the same reason; `published` is stored and served by the API but not yet
 displayed.
+
+### Favicons
+
+Each card shows the site's favicon, which is downloaded during enrichment and
+cached on disk. The `<head>` scan collects every `<link rel="icon">` and
+`rel="apple-touch-icon"`, resolving each against `<base href>` if the page sets
+one. The largest declared `sizes` wins, `sizes="any"` beats any fixed size
+because it is scalable, and an apple-touch icon is taken only when nothing else
+is on offer — it is a rounded launcher image, not a favicon. A page that
+declares nothing falls back to `/favicon.ico` at the origin, which a great many
+sites serve without mentioning.
+
+**Icons are keyed by host, not by bookmark.** Fifty articles from one site
+share one file and one download:
+
+```
+MEDIA_DIR/icons/{sha256(host)[:12]}.icon
+```
+
+The extension on disk is deliberately inert. What comes back may be an ICO, a
+PNG or an SVG, and the response is checked to be an image before it is kept —
+a site answering `/favicon.ico` with its HTML 404 page and a 200 status is
+common enough to be worth refusing. The content type is sniffed again when
+serving.
+
+The served path is `/media/icons/{key}.png` regardless of the real format, and
+is recorded as `metadata.favicon_path`. The name in that URL is joined to a
+directory on disk, so it must match exactly what this service generates —
+twelve lowercase hex characters and nothing else — or it is a 404.
+
+Favicons and screenshots are served with their own
+`Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline';
+sandbox`, which overrides the page policy for those responses. This matters for
+SVG: an SVG is a document that can carry script, and it is served from this
+service's own origin, where the page policy's `script-src 'self'` would permit
+it to run. The per-response policy takes that permission away. The fetch itself
+goes through the same guarded client as the page, so an icon URL cannot be used
+to reach a private address.
 
 ## Running it
 

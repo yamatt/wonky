@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -88,6 +89,79 @@ type PageInfo struct {
 	Author      string
 	Published   time.Time
 	Text        string
+	// IconURL is the page's favicon, resolved against the document. Empty when
+	// the page declares none, in which case the site's /favicon.ico is worth
+	// trying: plenty of sites still rely on that convention alone.
+	IconURL string
+
+	// baseHref is whatever <base href> the document declared, used to resolve
+	// IconURL. Not exported: callers want the resolved address, not the
+	// ingredients.
+	baseHref string
+}
+
+// iconCandidate is one <link rel="icon"> the document offered.
+type iconCandidate struct {
+	href  string
+	rel   string // "icon" or "apple-touch-icon"
+	sizes string // the sizes attribute, if any
+}
+
+// bestIcon picks among a document's declared icons.
+//
+// Preference goes to a plain rel="icon" over an apple-touch-icon, which is
+// usually a large launcher image rather than something to show at 16 pixels,
+// and among equals to the largest declared size — a scaled-down big icon looks
+// better than a scaled-up small one. Sites commonly declare several.
+func bestIcon(candidates []iconCandidate) string {
+	best := -1
+	bestScore := 0
+	for i, c := range candidates {
+		score := iconArea(c.sizes)
+		if c.rel == "apple-touch-icon" {
+			// Ranked below any ordinary icon, whatever its size. The score
+			// goes negative, so the first candidate has to be taken on its
+			// own terms rather than compared against a starting floor —
+			// otherwise a page offering only an apple-touch icon gets none.
+			score -= 1 << 30
+		}
+		if best < 0 || score > bestScore {
+			best, bestScore = i, score
+		}
+	}
+	if best < 0 {
+		return ""
+	}
+	return candidates[best].href
+}
+
+// iconArea reads a sizes attribute such as "32x32" or "any". Unparseable or
+// absent sizes score zero, which keeps a plain icon ahead of an apple-touch
+// one without putting it above a sized icon.
+func iconArea(sizes string) int {
+	if sizes == "" {
+		return 0
+	}
+	if sizes == "any" {
+		// Usually an SVG, which scales to whatever is needed.
+		return 1 << 20
+	}
+	best := 0
+	for _, token := range strings.Fields(sizes) {
+		w, h, ok := strings.Cut(token, "x")
+		if !ok {
+			continue
+		}
+		wi, err1 := strconv.Atoi(w)
+		hi, err2 := strconv.Atoi(h)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		if wi*hi > best {
+			best = wi * hi
+		}
+	}
+	return best
 }
 
 // FetchPageInfo retrieves a URL and extracts what it can describe about it.
@@ -179,6 +253,7 @@ func extract(r io.Reader, pageURL *url.URL) (PageInfo, error) {
 	info.Title = collapse(info.Title, 300)
 	info.Description = collapse(info.Description, 1000)
 	info.Author = collapse(info.Author, 200)
+	info.IconURL = resolveIcon(head.IconURL, head.baseHref, pageURL)
 	info.Text = trimText(info.Text, maxTextBytes)
 	return info, nil
 }
@@ -201,13 +276,15 @@ func parseHead(r io.Reader) (PageInfo, error) {
 // tags, preferring OpenGraph over the plain ones.
 func scanHead(doc *html.Node) PageInfo {
 	var (
-		info     PageInfo
-		docTitle string
-		ogTitle  string
-		ogDesc   string
-		metaDesc string
-		author   string
-		pubDate  string
+		info           PageInfo
+		docTitle       string
+		ogTitle        string
+		ogDesc         string
+		metaDesc       string
+		author         string
+		pubDate        string
+		baseHref       string
+		iconCandidates []iconCandidate
 	)
 
 	var walk func(*html.Node)
@@ -217,6 +294,40 @@ func scanHead(doc *html.Node) PageInfo {
 			case "title":
 				if docTitle == "" {
 					docTitle = textOf(n)
+				}
+			case "base":
+				for _, a := range n.Attr {
+					if strings.EqualFold(a.Key, "href") && baseHref == "" {
+						baseHref = a.Val
+					}
+				}
+			case "link":
+				var rel, href string
+				var sizes string
+				for _, a := range n.Attr {
+					switch strings.ToLower(a.Key) {
+					case "rel":
+						rel = strings.ToLower(a.Val)
+					case "href":
+						href = a.Val
+					case "sizes":
+						sizes = strings.ToLower(a.Val)
+					}
+				}
+				// rel is a space-separated token list: "shortcut icon" is one
+				// value with two tokens, not a rel of "shortcut".
+				for _, token := range strings.Fields(rel) {
+					if href == "" {
+						break
+					}
+					if token == "icon" || token == "apple-touch-icon" {
+						iconCandidates = append(iconCandidates, iconCandidate{
+							href:  href,
+							rel:   token,
+							sizes: sizes,
+						})
+						break
+					}
 				}
 			case "meta":
 				var key, content string
@@ -267,6 +378,8 @@ func scanHead(doc *html.Node) PageInfo {
 	if plausibleAuthor(author) {
 		info.Author = author
 	}
+	info.IconURL = bestIcon(iconCandidates)
+	info.baseHref = baseHref
 	if pubDate != "" {
 		for _, layout := range []string{
 			time.RFC3339, "2006-01-02T15:04:05Z0700", "2006-01-02 15:04:05", "2006-01-02",
@@ -278,6 +391,40 @@ func scanHead(doc *html.Node) PageInfo {
 		}
 	}
 	return info
+}
+
+// resolveIcon turns a declared icon reference into an absolute http(s) URL.
+//
+// A missing or unusable one falls back to /favicon.ico at the page's own
+// origin, which is still how a great many sites publish theirs. data: URLs are
+// refused: they are not worth storing, and feeding one to an HTTP client would
+// fail anyway.
+func resolveIcon(href, baseHref string, pageURL *url.URL) string {
+	if pageURL == nil {
+		return ""
+	}
+
+	base := pageURL
+	if baseHref != "" {
+		if u, err := base.Parse(baseHref); err == nil {
+			base = u
+		}
+	}
+
+	if href != "" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(href)), "data:") {
+		if u, err := base.Parse(strings.TrimSpace(href)); err == nil {
+			if u.Scheme == "http" || u.Scheme == "https" {
+				return u.String()
+			}
+		}
+	}
+
+	// The conventional location, relative to the origin rather than the page.
+	fallback := &url.URL{Scheme: pageURL.Scheme, Host: pageURL.Host, Path: "/favicon.ico"}
+	if fallback.Scheme != "http" && fallback.Scheme != "https" {
+		return ""
+	}
+	return fallback.String()
 }
 
 // textOf concatenates an element's immediate text children.

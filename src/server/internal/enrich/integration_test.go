@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -388,4 +389,158 @@ func enrichOne(t *testing.T, pageURL string) map[string]any {
 	return waitForMetadata(t, st, id, func(m map[string]any) bool {
 		return m["description"] != nil || m["excerpt"] != nil
 	})
+}
+
+// pngBytes is a minimal valid PNG, enough for the sniffing to accept it.
+var pngBytes = []byte{
+	0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a,
+	0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',
+	0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+	0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+}
+
+// TestEnrichmentFetchesFaviconOncePerSite is the design in one test: two
+// bookmarks from the same host get the same icon, fetched once.
+func TestEnrichmentFetchesFaviconOncePerSite(t *testing.T) {
+	var iconRequests int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/icon.png", func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&iconRequests, 1)
+		w.Header().Set("Content-Type", "image/png")
+		w.Write(pngBytes)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		io.WriteString(w, `<!doctype html><html><head><title>A Page</title>
+			<link rel="icon" href="/icon.png" sizes="32x32">
+			</head><body><p>Body.</p></body></html>`)
+	})
+	site := httptest.NewServer(mux)
+	defer site.Close()
+
+	dir := t.TempDir()
+	cfg := &config.Config{
+		BaseURL: "http://wonky.test", MediaDir: filepath.Join(dir, "media"),
+		EnrichTimeout: 10 * time.Second, EnrichAllowPrivate: true, Version: "test",
+	}
+	st, err := store.Open(t.Context(), filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatalf("opening store: %v", err)
+	}
+	defer st.Close()
+
+	e := New(cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e.Start(t.Context(), 1)
+	defer e.Stop()
+
+	var paths []string
+	for _, page := range []string{site.URL + "/one", site.URL + "/two"} {
+		id := store.IDForURL(page)
+		if _, _, err := st.Upsert(t.Context(), store.Bookmark{
+			ID: id, URL: page, Metadata: json.RawMessage(`{}`), CreatedAt: time.Now().UTC(),
+		}, func(x json.RawMessage) (json.RawMessage, error) { return x, nil }); err != nil {
+			t.Fatalf("saving: %v", err)
+		}
+		e.Enqueue(id, false)
+
+		meta := waitForMetadata(t, st, id, func(m map[string]any) bool {
+			return m["favicon_path"] != nil
+		})
+		path, _ := meta["favicon_path"].(string)
+		paths = append(paths, path)
+	}
+
+	if paths[0] != paths[1] {
+		t.Errorf("two pages on one site got different icons: %q and %q", paths[0], paths[1])
+	}
+	if !strings.HasPrefix(paths[0], "/media/icons/") {
+		t.Errorf("favicon_path = %q, want it under /media/icons/", paths[0])
+	}
+	if n := atomic.LoadInt32(&iconRequests); n != 1 {
+		t.Errorf("the icon was fetched %d times, want once for the whole site", n)
+	}
+
+	// And it is on disk where the API will look for it.
+	if _, err := os.Stat(IconPath(cfg.MediaDir, SiteKey(site.URL))); err != nil {
+		t.Errorf("icon was not cached on disk: %v", err)
+	}
+}
+
+// TestEnrichmentFallsBackToConventionalFaviconLocation covers the many sites
+// that declare no icon but serve one at /favicon.ico.
+func TestEnrichmentFallsBackToConventionalFaviconLocation(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/x-icon")
+		w.Write([]byte{0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x10, 0x10, 0x00, 0x00})
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		io.WriteString(w, `<!doctype html><html><head><title>No Icon Declared</title></head>
+			<body><p>Body.</p></body></html>`)
+	})
+	site := httptest.NewServer(mux)
+	defer site.Close()
+
+	meta := enrichOne(t, site.URL+"/page")
+	if meta["favicon_path"] == nil {
+		t.Error("no icon was found at the conventional location")
+	}
+}
+
+// TestEnrichmentRefusesAFaviconThatIsNotAnImage covers the common case of a
+// site answering /favicon.ico with its HTML 404 page and a 200 status.
+func TestEnrichmentRefusesAFaviconThatIsNotAnImage(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		// Note the 200: the status gives nothing away.
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, "<!doctype html><html><body>Not found, sorry.</body></html>")
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		io.WriteString(w, `<!doctype html><html><head><title>Page</title></head>
+			<body><p>A body with enough words in it to be extracted as content.</p></body></html>`)
+	})
+	site := httptest.NewServer(mux)
+	defer site.Close()
+
+	dir := t.TempDir()
+	cfg := &config.Config{
+		BaseURL: "http://wonky.test", MediaDir: filepath.Join(dir, "media"),
+		EnrichTimeout: 10 * time.Second, EnrichAllowPrivate: true, Version: "test",
+	}
+	st, err := store.Open(t.Context(), filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatalf("opening store: %v", err)
+	}
+	defer st.Close()
+
+	e := New(cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e.Start(t.Context(), 1)
+	defer e.Stop()
+
+	id := store.IDForURL(site.URL + "/page")
+	if _, _, err := st.Upsert(t.Context(), store.Bookmark{
+		ID: id, URL: site.URL + "/page", Metadata: json.RawMessage(`{}`), CreatedAt: time.Now().UTC(),
+	}, func(x json.RawMessage) (json.RawMessage, error) { return x, nil }); err != nil {
+		t.Fatalf("saving: %v", err)
+	}
+	e.Enqueue(id, false)
+
+	// Wait for enrichment to finish by watching a field that will be set.
+	waitForMetadata(t, st, id, func(m map[string]any) bool { return m["title"] != nil })
+
+	b, err := st.Get(t.Context(), id)
+	if err != nil {
+		t.Fatalf("reading bookmark: %v", err)
+	}
+	var meta map[string]any
+	json.Unmarshal(b.Metadata, &meta)
+	if meta["favicon_path"] != nil {
+		t.Errorf("favicon_path = %v, want none when the response was HTML", meta["favicon_path"])
+	}
+	if _, err := os.Stat(IconPath(cfg.MediaDir, SiteKey(site.URL))); err == nil {
+		t.Error("an HTML page was cached as an icon")
+	}
 }
