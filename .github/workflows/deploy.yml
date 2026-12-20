@@ -19,7 +19,7 @@ jobs:
     name: Validate Fly.io config
     runs-on: ubuntu-slim
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
       - uses: superfly/flyctl-actions/setup-flyctl@master
       - name: Validate config
         run: flyctl config validate  --app ${{ secrets.APP_NAME }}
@@ -29,7 +29,7 @@ jobs:
     name: Run Hadolint on Dockerfile
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
       - name: Check Docker files with Hadolint
         uses: hadolint/hadolint-action@v3.5.0
         with:
