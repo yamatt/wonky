@@ -98,7 +98,14 @@ func WriteRSS(w io.Writer, bookmarks []store.Bookmark, opts Options) error {
 			title = b.URL
 		}
 
+		// The page's own description, or failing that the opening of its
+		// article. Unlike an ActivityPub note there is no length to work
+		// around here — feed readers show long descriptions happily — so the
+		// whole excerpt goes in rather than a trimmed one.
 		description := strings.TrimSpace(meta["description"])
+		if description == "" {
+			description = strings.TrimSpace(meta["excerpt"])
+		}
 		if notes := strings.TrimSpace(b.Notes); notes != "" {
 			if description != "" {
 				description += "\n\n"

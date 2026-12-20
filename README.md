@@ -69,7 +69,7 @@ CREATE TABLE bookmarks (
     id         TEXT PRIMARY KEY,           -- first 12 chars of SHA-256(url)
     url        TEXT NOT NULL UNIQUE,
     metadata   TEXT NOT NULL DEFAULT '{}', -- JSON: title, description, author,
-                                           -- published, screenshot_path
+                                           -- published, excerpt, screenshot_path
     notes      TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL               -- ISO-8601 UTC
 );
@@ -96,8 +96,9 @@ CREATE VIRTUAL TABLE bookmark_search USING fts5 (   -- the full-text index
 The split is deliberate: **what a person types is a column, what was fetched on
 their behalf is JSON.** Notes and tags get queried, counted and (in time)
 indexed for search, so they are stored properly. Title, description, author,
-publication date and screenshot path are only ever read back out whole, so they
-live in `metadata` and new ones need no migration.
+publication date, excerpt and screenshot path are only ever read back out
+whole, so they live in `metadata` and new ones need no migration — `excerpt`
+was added without one.
 
 Article text is the exception that earns its own table. It is fetched rather
 than typed, so by that rule it belongs in `metadata` — but the metadata
@@ -147,6 +148,41 @@ those keeps it.
 
 Submitted metadata still wins. A title sent by the extension or the add form is
 never replaced by an extracted one; extraction only fills what is missing.
+
+### When a page describes itself, and when it does not
+
+Plenty of sites publish no description at all — `krebsonsecurity.com` serves
+neither `og:description` nor `meta name="description"` — which used to leave a
+card with nothing under its title. Where extraction found an article but the
+page offered no description, the first 1000 characters of that article are
+kept as `metadata.excerpt`, and the interface shows it when there is no
+description.
+
+**`excerpt` is a separate field, not a filled-in `description`.** The two are
+different claims: one is what the page's author wrote about the page, the other
+is simply its opening words. Keeping them apart matters for three reasons.
+
+- Each consumer takes what suits it, and all three fall back to the excerpt
+  when there is no description:
+
+  | | shows | trimmed to |
+  | --- | --- | --- |
+  | card | description, else excerpt | clamped to three lines |
+  | RSS `<description>` | description, else excerpt | not trimmed |
+  | ActivityPub note | description, else excerpt | 200 characters |
+
+  A note shares a bookmark rather than reproducing the page, and Mastodon's
+  default limit is 500 characters, which the title, link, notes and tags also
+  draw on — so it cuts at 200, on a word boundary. A feed reader shows long
+  descriptions happily, so RSS takes the lot. Had the two been one field, none
+  of them could have made that choice.
+- Enrichment only fills fields that are empty. Had the excerpt been written
+  into `description`, a page that later published a real one could never
+  replace it.
+- A reader can tell which is which, and the card dims an excerpt accordingly.
+
+Storing a generous amount and letting each consumer trim is the point: 1000
+characters is the right size for a database, 200 for a post.
 
 ### Bylines that are not names
 

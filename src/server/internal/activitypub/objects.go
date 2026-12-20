@@ -136,9 +136,13 @@ func (s *Service) content(b store.Bookmark, meta map[string]string) string {
 	sb.WriteString(html.EscapeString(title))
 	sb.WriteString(`</a></p>`)
 
-	if desc := strings.TrimSpace(meta["description"]); desc != "" {
+	// The page's own description if it published one, otherwise the opening of
+	// its article. Either is trimmed hard: a note shares a bookmark, it does
+	// not reproduce the page, and Mastodon's default post limit is 500
+	// characters, which the title, link, notes and tags also draw on.
+	if summary := noteSummary(meta); summary != "" {
 		sb.WriteString("<p>")
-		sb.WriteString(html.EscapeString(desc))
+		sb.WriteString(html.EscapeString(summary))
 		sb.WriteString("</p>")
 	}
 	// Notes are the person's own commentary, so they are worth distinguishing
@@ -164,6 +168,39 @@ func (s *Service) content(b store.Bookmark, meta map[string]string) string {
 		sb.WriteString("</p>")
 	}
 	return sb.String()
+}
+
+// noteSummaryRunes is how much of a description or excerpt a note carries.
+const noteSummaryRunes = 200
+
+// noteSummary picks what a note says about a page, and how much of it.
+//
+// `excerpt` is only ever set when the page published no description of its
+// own, so the two never compete; it is the article's opening words rather than
+// a summary, which is the better reason to keep it short here.
+func noteSummary(meta map[string]string) string {
+	summary := strings.TrimSpace(meta["description"])
+	if summary == "" {
+		summary = strings.TrimSpace(meta["excerpt"])
+	}
+	return truncateRunes(summary, noteSummaryRunes)
+}
+
+// truncateRunes caps a string at a number of characters, counting runes rather
+// than bytes so that a limit means the same thing whatever the language, and
+// breaking at a space where one is close by rather than mid-word.
+func truncateRunes(s string, max int) string {
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	cut := strings.TrimRight(string(runes[:max]), " \t\n")
+	// Prefer a word boundary, but only if it is near the end: backing up to a
+	// space hundreds of characters earlier would lose more than it tidies.
+	if i := strings.LastIndexAny(cut, " \n"); i > 0 && len(cut)-i < 24 {
+		cut = cut[:i]
+	}
+	return strings.TrimRight(cut, " \t\n.,;:") + "…"
 }
 
 // CreateActivity announces a newly saved bookmark.

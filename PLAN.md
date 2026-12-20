@@ -123,7 +123,10 @@ left to Phase 2 as planned.
     `go-trafilatura`, reading `<meta>`, OpenGraph and JSON-LD together. Went
     beyond the `<title>` and `og:description` originally planned here; article
     text lands in `bookmark_content` ready for search. Submitted metadata still
-    wins over anything extracted.
+    wins over anything extracted. Where a page publishes no description, the
+    opening 1000 characters of its article are kept as a separate `excerpt`
+    field — not folded into `description`, which is syndicated to RSS and
+    federated to ActivityPub.
   * Pluggable external screenshot provider (e.g., Thum.io / ScreenshotOne / Firecrawl) via env var; save cached WebP/PNG to local disk and serve at `GET /media/{id}.webp`. (S3-compatible storage not built.)
 
 ### Frontend (`Svelte` + `Vite` + `TypeScript`)

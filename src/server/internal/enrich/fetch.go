@@ -29,6 +29,10 @@ const maxHTMLBytes = 4 << 20 // 4 MiB
 // maxImageBytes caps a screenshot download.
 const maxImageBytes = 8 << 20 // 8 MiB
 
+// excerptBytes is how much of an article stands in for a description when the
+// page publishes none.
+const excerptBytes = 1000
+
 // maxTextBytes caps the stored article text. Extraction has already thrown
 // away navigation and boilerplate by this point, so this is a guard against
 // pathological documents rather than a normal trim.

@@ -280,6 +280,19 @@ export interface components {
             title?: string;
             description?: string;
             /**
+             * @description The opening of the article, up to 1000 characters, derived when the
+             *     page publishes no description of its own. Absent when the page
+             *     supplied a description, and absent when no article text could be
+             *     extracted.
+             *
+             *     Deliberately not merged into `description`: that field is what the
+             *     page's author wrote, and is syndicated to RSS and federated into
+             *     ActivityPub notes, where a thousand characters of body text would
+             *     not belong. Show it in place of a missing `description` if that
+             *     suits; treat it as the article's first words, not as a summary.
+             */
+            excerpt?: string;
+            /**
              * @description Byline as extracted from the page, where it declares one. Absent
              *     when the page names no author.
              */

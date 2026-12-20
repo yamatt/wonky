@@ -296,3 +296,96 @@ func TestEnrichmentStoresAuthorDateAndArticle(t *testing.T) {
 		t.Errorf("boilerplate was not stripped from the article text: %q", text)
 	}
 }
+
+// TestEnrichmentDerivesExcerptWhenPageHasNoDescription covers the common case
+// of a site that publishes no description meta tag at all — krebsonsecurity.com
+// is one — where a card would otherwise be blank.
+func TestEnrichmentDerivesExcerptWhenPageHasNoDescription(t *testing.T) {
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		// No og:description, no meta description: exactly the Krebs shape.
+		io.WriteString(w, `<!doctype html><html><head><title>No Description Here</title></head>
+			<body><article>
+			<p>The recent proliferation of easy to use attack platforms has unleashed
+			   a torrent of breaches across corporate networks, and the people running
+			   those networks are discovering how much they deferred.</p>
+			<p>Put simply, technical debt is the accumulation and continued use of
+			   outdated infrastructure that is unpalatably expensive to replace.</p>
+			</article></body></html>`)
+	}))
+	defer page.Close()
+
+	meta := enrichOne(t, page.URL)
+
+	if meta["description"] != nil {
+		t.Errorf("description = %v, want it left absent when the page publishes none", meta["description"])
+	}
+	excerpt, ok := meta["excerpt"].(string)
+	if !ok || excerpt == "" {
+		t.Fatalf("excerpt = %v, want the opening of the article", meta["excerpt"])
+	}
+	if !strings.HasPrefix(excerpt, "The recent proliferation") {
+		t.Errorf("excerpt does not start at the article: %q", excerpt)
+	}
+	if len([]rune(excerpt)) > 1001 {
+		t.Errorf("excerpt is %d runes, want it capped near 1000", len([]rune(excerpt)))
+	}
+}
+
+// TestEnrichmentPrefersThePagesOwnDescription checks the other half: an excerpt
+// is a stand-in, never a replacement.
+func TestEnrichmentPrefersThePagesOwnDescription(t *testing.T) {
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		io.WriteString(w, `<!doctype html><html><head><title>Described</title>
+			<meta property="og:description" content="A summary the author wrote.">
+			</head><body><article>
+			<p>A body long enough to be extracted as the main content of this page,
+			   with several clauses so the length thresholds are comfortably met.</p>
+			</article></body></html>`)
+	}))
+	defer page.Close()
+
+	meta := enrichOne(t, page.URL)
+
+	if meta["description"] != "A summary the author wrote." {
+		t.Errorf("description = %v, want the author's own", meta["description"])
+	}
+	if meta["excerpt"] != nil {
+		t.Errorf("excerpt = %v, want none when the page describes itself", meta["excerpt"])
+	}
+}
+
+// enrichOne saves a bookmark, enriches it, and returns its metadata.
+func enrichOne(t *testing.T, pageURL string) map[string]any {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := &config.Config{
+		BaseURL:            "http://wonky.test",
+		MediaDir:           filepath.Join(dir, "media"),
+		EnrichTimeout:      10 * time.Second,
+		EnrichAllowPrivate: true,
+		Version:            "test",
+	}
+	st, err := store.Open(t.Context(), filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatalf("opening store: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	e := New(cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e.Start(t.Context(), 1)
+	t.Cleanup(e.Stop)
+
+	id := store.IDForURL(pageURL)
+	if _, _, err := st.Upsert(t.Context(), store.Bookmark{
+		ID: id, URL: pageURL, Metadata: json.RawMessage(`{}`), CreatedAt: time.Now().UTC(),
+	}, func(existing json.RawMessage) (json.RawMessage, error) { return existing, nil }); err != nil {
+		t.Fatalf("saving bookmark: %v", err)
+	}
+	e.Enqueue(id, false)
+
+	return waitForMetadata(t, st, id, func(m map[string]any) bool {
+		return m["description"] != nil || m["excerpt"] != nil
+	})
+}

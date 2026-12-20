@@ -188,6 +188,22 @@ func (e *Enricher) run(ctx context.Context, j job) {
 				changed = true
 			}
 
+			// A page that publishes no description of its own gets one made
+			// from the opening of its article, so a card has something to
+			// show. It is kept apart from `description` rather than written
+			// into it: that field is what the page's author wrote, it is
+			// syndicated to RSS and federated into ActivityPub notes, and a
+			// thousand characters of body text is not a summary. Keeping the
+			// two distinct also means a page that gains a real description
+			// later still picks it up, which it could not if this had filled
+			// the field in.
+			if emptyField(meta, "description") && emptyField(meta, "excerpt") && info.Text != "" {
+				if excerpt := truncate(info.Text, excerptBytes); excerpt != "" {
+					meta["excerpt"] = excerpt
+					changed = true
+				}
+			}
+
 			// Article text lives in its own table, so it is saved here rather
 			// than folded into the metadata document.
 			if info.Text != "" {

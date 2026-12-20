@@ -32,6 +32,10 @@
 
   const title = $derived(bookmark.metadata.title?.trim() || domainOf(bookmark.url));
   const description = $derived(bookmark.metadata.description?.trim() ?? "");
+  // Pages that publish no description of their own fall back to the opening of
+  // the article, so a card is never blank. Shown in a dimmer style, because it
+  // is the article's first words rather than a summary anyone wrote.
+  const excerpt = $derived(bookmark.metadata.excerpt?.trim() ?? "");
   const notes = $derived(bookmark.notes?.trim() ?? "");
   const tags = $derived(bookmark.tags ?? []);
   const screenshot = $derived(bookmark.metadata.screenshot_path ?? "");
@@ -117,6 +121,8 @@
       </p>
     {:else if description}
       <p class="description">{description}</p>
+    {:else if excerpt}
+      <p class="description excerpt">{excerpt}</p>
     {/if}
 
     {#if tags.length > 0 && !editing}
@@ -244,6 +250,17 @@
     margin: 0.1rem 0 0;
     font-size: 0.9rem;
     color: var(--text-muted);
+  }
+
+  /* An excerpt is the article's opening, not a summary: shown a shade lighter
+     and clamped, so it reads as a preview rather than as the author's words. */
+  .excerpt {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    opacity: 0.85;
   }
 
   .snippet {

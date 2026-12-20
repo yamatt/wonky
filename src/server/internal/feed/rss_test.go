@@ -143,3 +143,43 @@ func TestWriteRSSWithNoBookmarks(t *testing.T) {
 		t.Error("an empty feed has no channel element")
 	}
 }
+
+// TestWriteRSSFallsBackToExcerpt covers a page that publishes no description
+// of its own: the feed item would otherwise carry only a title and a link.
+func TestWriteRSSFallsBackToExcerpt(t *testing.T) {
+	created := time.Date(2026, 12, 15, 9, 30, 0, 0, time.UTC)
+	bookmarks := []store.Bookmark{
+		{
+			ID:  "aaaaaaaaaaaa",
+			URL: "https://krebsonsecurity.example/post",
+			// No description: the shape krebsonsecurity.com actually serves.
+			Metadata:  json.RawMessage(`{"title":"No Description","excerpt":"The recent proliferation of easy to use attack platforms."}`),
+			CreatedAt: created,
+		},
+		{
+			ID:  "bbbbbbbbbbbb",
+			URL: "https://example.com/described",
+			// Both present should never happen, but if it did the author wins.
+			Metadata:  json.RawMessage(`{"title":"Described","description":"What the author wrote.","excerpt":"The opening words instead."}`),
+			CreatedAt: created.Add(-time.Hour),
+		},
+	}
+
+	var out strings.Builder
+	if err := feed.WriteRSS(&out, bookmarks, feed.Options{
+		Title: "My Bookmarks", BaseURL: "https://wonky.example/", Version: "1.2.3",
+	}); err != nil {
+		t.Fatalf("writing feed: %v", err)
+	}
+	body := out.String()
+
+	if !strings.Contains(body, "The recent proliferation of easy to use attack platforms.") {
+		t.Error("a bookmark with no description got no excerpt in the feed")
+	}
+	if !strings.Contains(body, "What the author wrote.") {
+		t.Error("the author's own description was dropped")
+	}
+	if strings.Contains(body, "The opening words instead.") {
+		t.Error("the excerpt displaced a description the author had written")
+	}
+}
