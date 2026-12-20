@@ -9,6 +9,7 @@
     "build": "vite build && node -e \"require('fs').writeFileSync('../server/internal/web/dist/.gitkeep','')\"",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "vitest run",
     "generate": "tools/openapi-codegen/node_modules/.bin/openapi-typescript ../../openapi.yaml -o src/lib/api/schema.d.ts"
   },
   "devDependencies": {
