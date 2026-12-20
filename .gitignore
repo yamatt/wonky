@@ -1,0 +1,33 @@
+# Compiled binary
+/wonky
+/dist
+
+# The Svelte build is produced by `npm --prefix src/ui run build`; only the
+# placeholder is committed, so //go:embed always has a directory to read.
+/src/server/internal/web/dist/*
+!/src/server/internal/web/dist/.gitkeep
+
+# Node
+src/ui/node_modules/
+src/ui/.vite/
+
+# Local data
+*.db
+*.db-wal
+*.db-shm
+/media/
+/data/
+
+# Local configuration
+.env
+.env.local
+
+# Key material. Nothing here needs a key on disk — SESSION_PRIVATE_KEY is an
+# environment variable — but generating one leaves a file lying about.
+*.pem
+*.key
+*.crt
+
+# Editors
+.DS_Store
+*.swp

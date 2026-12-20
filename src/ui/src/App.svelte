@@ -1,0 +1,353 @@
+<script lang="ts">
+  import AddBookmark from "./lib/components/AddBookmark.svelte";
+  import BookmarkCard from "./lib/components/BookmarkCard.svelte";
+  import {
+    getSession,
+    listBookmarks,
+    listTags,
+    loginURL,
+    logout,
+    RequestFailed,
+    type Bookmark,
+    type Session,
+    type TagCount,
+  } from "./lib/api/client";
+
+  const PAGE_SIZE = 24;
+
+  let session = $state<Session>({ authenticated: false });
+  let bookmarks = $state<Bookmark[]>([]);
+  let total = $state(0);
+  let offset = $state(0);
+  let loading = $state(true);
+  let loadingMore = $state(false);
+  let error = $state<string | null>(null);
+  let tags = $state<TagCount[]>([]);
+  // The active tag filter lives in the URL, so a filtered view can be shared
+  // and the back button behaves.
+  let activeTag = $state(new URLSearchParams(window.location.search).get("tag") ?? "");
+
+  // /auth/callback sends failures back here as a query parameter.
+  const authError = new URLSearchParams(window.location.search).get("auth_error");
+
+  const canEdit = $derived(session.authenticated);
+  const hasMore = $derived(bookmarks.length < total);
+
+  async function load() {
+    loading = true;
+    error = null;
+    try {
+      const [me, page, tagList] = await Promise.all([
+        getSession(),
+        listBookmarks(PAGE_SIZE, 0, activeTag),
+        listTags(),
+      ]);
+      session = me;
+      bookmarks = page.items;
+      total = page.total;
+      offset = page.items.length;
+      tags = tagList.items;
+    } catch (err) {
+      error = describe(err);
+    } finally {
+      loading = false;
+    }
+  }
+
+  /** Switch the tag filter, keeping it in the URL. */
+  async function filterBy(tag: string) {
+    activeTag = activeTag === tag ? "" : tag;
+
+    const url = new URL(window.location.href);
+    if (activeTag) {
+      url.searchParams.set("tag", activeTag);
+    } else {
+      url.searchParams.delete("tag");
+    }
+    history.pushState({ tag: activeTag }, "", url);
+
+    await reloadList();
+  }
+
+  async function reloadList() {
+    loading = true;
+    error = null;
+    try {
+      const page = await listBookmarks(PAGE_SIZE, 0, activeTag);
+      bookmarks = page.items;
+      total = page.total;
+      offset = page.items.length;
+    } catch (err) {
+      error = describe(err);
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function refreshTags() {
+    try {
+      tags = (await listTags()).items;
+    } catch {
+      // The filter bar going stale is not worth an error message.
+    }
+  }
+
+  async function loadMore() {
+    if (loadingMore || !hasMore) return;
+    loadingMore = true;
+    try {
+      const page = await listBookmarks(PAGE_SIZE, offset, activeTag);
+      bookmarks = [...bookmarks, ...page.items];
+      total = page.total;
+      offset += page.items.length;
+    } catch (err) {
+      error = describe(err);
+    } finally {
+      loadingMore = false;
+    }
+  }
+
+  function onSaved(saved: Bookmark) {
+    const existing = bookmarks.findIndex((b) => b.id === saved.id);
+    if (existing >= 0) {
+      bookmarks[existing] = saved;
+    } else {
+      bookmarks = [saved, ...bookmarks];
+      total += 1;
+      offset += 1;
+    }
+    refreshTags();
+    // Metadata is filled in by a background fetch, so look again shortly.
+    setTimeout(() => refresh(saved.id), 2500);
+  }
+
+  async function refresh(id: string) {
+    try {
+      const page = await listBookmarks(PAGE_SIZE, 0, activeTag);
+      const fresh = page.items.find((b) => b.id === id);
+      if (!fresh) return;
+      const index = bookmarks.findIndex((b) => b.id === id);
+      if (index >= 0) bookmarks[index] = fresh;
+    } catch {
+      // A failed refresh is not worth bothering anyone about.
+    }
+  }
+
+  function onChanged(updated: Bookmark) {
+    const index = bookmarks.findIndex((b) => b.id === updated.id);
+    if (index >= 0) bookmarks[index] = updated;
+    refreshTags();
+  }
+
+  function onRemoved(id: string) {
+    bookmarks = bookmarks.filter((b) => b.id !== id);
+    total = Math.max(0, total - 1);
+    offset = Math.max(0, offset - 1);
+    refreshTags();
+  }
+
+  async function signOut() {
+    await logout();
+    session = { authenticated: false };
+  }
+
+  function describe(err: unknown): string {
+    if (err instanceof RequestFailed) return err.detail ?? err.message;
+    return "Could not reach the server.";
+  }
+
+  // Keep the view in step with the back and forward buttons.
+  window.addEventListener("popstate", () => {
+    activeTag = new URLSearchParams(window.location.search).get("tag") ?? "";
+    reloadList();
+  });
+
+  load();
+</script>
+
+<header>
+  <div class="bar">
+    <h1>Wonky</h1>
+    <nav>
+      <a class="feed" href="/feed.xml" title="RSS feed of these bookmarks">Feed</a>
+      {#if session.authenticated}
+        <span class="who">{session.name ?? "Signed in"}</span>
+        <button class="quiet" onclick={signOut}>Sign out</button>
+      {:else}
+        <a class="signin" href={loginURL()}>Sign in</a>
+      {/if}
+    </nav>
+  </div>
+</header>
+
+<main>
+  {#if authError}
+    <p class="banner error" role="alert">Sign-in failed: {authError}</p>
+  {/if}
+
+  {#if canEdit}
+    <AddBookmark onsaved={onSaved} />
+  {/if}
+
+  {#if tags.length > 0}
+    <nav class="filters" aria-label="Filter by tag">
+      <button class:active={activeTag === ""} onclick={() => filterBy("")}>
+        All
+      </button>
+      {#each tags as tag (tag.tag)}
+        <button
+          class:active={activeTag === tag.tag}
+          onclick={() => filterBy(tag.tag)}
+          aria-pressed={activeTag === tag.tag}
+        >
+          {tag.tag}<span class="count">{tag.count}</span>
+        </button>
+      {/each}
+    </nav>
+  {/if}
+
+  {#if loading}
+    <p class="banner">Loading bookmarks…</p>
+  {:else if error}
+    <p class="banner error" role="alert">{error}</p>
+  {:else if bookmarks.length === 0}
+    <p class="banner">
+      {#if activeTag}
+        Nothing tagged <strong>{activeTag}</strong>.
+        <button class="quiet" onclick={() => filterBy("")}>Show everything</button>
+      {:else}
+        Nothing saved yet.
+        {#if !canEdit}Sign in to add the first bookmark.{/if}
+      {/if}
+    </p>
+  {:else}
+    <div class="grid">
+      {#each bookmarks as bookmark (bookmark.id)}
+        <BookmarkCard
+          {bookmark}
+          editable={canEdit}
+          onchanged={onChanged}
+          onremoved={onRemoved}
+          onfilter={filterBy}
+        />
+      {/each}
+    </div>
+
+    {#if hasMore}
+      <div class="more">
+        <button onclick={loadMore} disabled={loadingMore}>
+          {loadingMore ? "Loading…" : `Show more (${total - bookmarks.length} left)`}
+        </button>
+      </div>
+    {/if}
+  {/if}
+</main>
+
+<style>
+  header {
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+
+  .bar {
+    max-width: 72rem;
+    margin: 0 auto;
+    padding: 0.8rem 1.25rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+
+  h1 {
+    margin: 0;
+    font-size: 1.1rem;
+    letter-spacing: 0.01em;
+  }
+
+  nav {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    font-size: 0.9rem;
+  }
+
+  nav a {
+    text-decoration: none;
+    color: var(--text-muted);
+  }
+
+  nav a:hover {
+    color: var(--text);
+    text-decoration: underline;
+  }
+
+  .who {
+    color: var(--text-muted);
+  }
+
+  main {
+    max-width: 72rem;
+    margin: 0 auto;
+    padding: 1.25rem 1.25rem 4rem;
+    display: grid;
+    gap: 1.25rem;
+  }
+
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    align-items: center;
+  }
+
+  .filters button {
+    font-size: 0.84rem;
+    padding: 0.25rem 0.65rem;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.35rem;
+  }
+
+  .filters button.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+
+  .count {
+    font-size: 0.74rem;
+    opacity: 0.65;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .grid {
+    display: grid;
+    gap: 1rem;
+    grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+  }
+
+  .banner {
+    margin: 0;
+    padding: 1.5rem;
+    text-align: center;
+    color: var(--text-muted);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  .banner.error {
+    color: var(--danger);
+  }
+
+  .more {
+    display: flex;
+    justify-content: center;
+  }
+</style>

@@ -1,0 +1,287 @@
+package enrich
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/yamatt/wonky/src/server/internal/config"
+	"github.com/yamatt/wonky/src/server/internal/store"
+)
+
+// queueSize bounds how many bookmarks may be waiting for enrichment. Beyond
+// it, a save still succeeds and simply keeps the metadata it was given.
+const queueSize = 256
+
+// Enricher runs background metadata fetches for newly saved bookmarks.
+type Enricher struct {
+	cfg       *config.Config
+	store     *store.Store
+	log       *slog.Logger
+	client    *http.Client
+	userAgent string
+
+	jobs chan string
+	wg   sync.WaitGroup
+
+	provider     *http.Client
+	providerOnce sync.Once
+
+	startOnce sync.Once
+	stopOnce  sync.Once
+}
+
+// New builds an Enricher. Call Start to run its workers.
+func New(cfg *config.Config, st *store.Store, log *slog.Logger) *Enricher {
+	transport := &http.Transport{
+		DialContext:           guardedDialer(cfg.EnrichAllowPrivate, cfg.EnrichTimeout),
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: cfg.EnrichTimeout,
+		MaxIdleConns:          16,
+		IdleConnTimeout:       60 * time.Second,
+	}
+
+	return &Enricher{
+		cfg:       cfg,
+		store:     st,
+		log:       log,
+		userAgent: "Wonky/" + cfg.Version + " (+" + cfg.BaseURL + ")",
+		client: &http.Client{
+			Transport: transport,
+			Timeout:   cfg.EnrichTimeout,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return errors.New("too many redirects")
+				}
+				return checkURL(req.URL.String())
+			},
+		},
+		jobs: make(chan string, queueSize),
+	}
+}
+
+// Start launches the worker pool. ctx bounds the work: cancelling it stops the
+// workers once their current job finishes.
+func (e *Enricher) Start(ctx context.Context, workers int) {
+	e.startOnce.Do(func() {
+		if workers < 1 {
+			workers = 1
+		}
+		for i := 0; i < workers; i++ {
+			e.wg.Add(1)
+			go func() {
+				defer e.wg.Done()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case id, ok := <-e.jobs:
+						if !ok {
+							return
+						}
+						e.run(ctx, id)
+					}
+				}
+			}()
+		}
+	})
+}
+
+// Stop closes the queue and waits for in-flight work.
+func (e *Enricher) Stop() {
+	e.stopOnce.Do(func() { close(e.jobs) })
+	e.wg.Wait()
+}
+
+// Enqueue schedules enrichment for a bookmark. It never blocks: if the queue
+// is full the bookmark simply keeps whatever metadata it was saved with.
+func (e *Enricher) Enqueue(id string) {
+	defer func() {
+		// Enqueue after Stop would panic on a closed channel; a dropped job at
+		// shutdown is not worth taking the process down for.
+		if r := recover(); r != nil {
+			e.log.Debug("enrichment queue closed, dropping job", "id", id)
+		}
+	}()
+
+	select {
+	case e.jobs <- id:
+	default:
+		e.log.Warn("enrichment queue is full, skipping", "id", id)
+	}
+}
+
+// run enriches one bookmark, writing back whatever it managed to learn.
+func (e *Enricher) run(ctx context.Context, id string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*e.cfg.EnrichTimeout+10*time.Second)
+	defer cancel()
+
+	b, err := e.store.Get(ctx, id)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			e.log.Error("enrichment could not read bookmark", "id", id, "error", err)
+		}
+		return
+	}
+
+	var meta map[string]any
+	if err := json.Unmarshal(b.Metadata, &meta); err != nil || meta == nil {
+		meta = map[string]any{}
+	}
+
+	changed := false
+
+	// Submitted metadata wins: the extension and the add form know better than
+	// a scraper what the person meant to save.
+	if emptyField(meta, "title") || emptyField(meta, "description") {
+		info, err := e.FetchPageInfo(ctx, b.URL)
+		if err != nil {
+			e.log.Info("could not read page metadata", "id", id, "url", b.URL, "error", err)
+		} else {
+			if emptyField(meta, "title") && info.Title != "" {
+				meta["title"] = info.Title
+				changed = true
+			}
+			if emptyField(meta, "description") && info.Description != "" {
+				meta["description"] = info.Description
+				changed = true
+			}
+		}
+	}
+
+	if e.cfg.ScreenshotsEnabled() && emptyField(meta, "screenshot_path") {
+		path, err := e.captureScreenshot(ctx, b.ID, b.URL)
+		if err != nil {
+			e.log.Info("could not capture screenshot", "id", id, "url", b.URL, "error", err)
+		} else {
+			meta["screenshot_path"] = path
+			changed = true
+		}
+	}
+
+	if !changed {
+		return
+	}
+
+	encoded, err := json.Marshal(meta)
+	if err != nil {
+		e.log.Error("could not encode enriched metadata", "id", id, "error", err)
+		return
+	}
+	if _, err := e.store.UpdateMetadata(ctx, id, encoded); err != nil && !errors.Is(err, store.ErrNotFound) {
+		e.log.Error("could not save enriched metadata", "id", id, "error", err)
+		return
+	}
+	e.log.Debug("bookmark enriched", "id", id)
+}
+
+func emptyField(meta map[string]any, key string) bool {
+	v, ok := meta[key]
+	if !ok || v == nil {
+		return true
+	}
+	s, ok := v.(string)
+	return ok && strings.TrimSpace(s) == ""
+}
+
+// captureScreenshot asks the configured provider for an image and caches it in
+// the media directory. It returns the path the API should serve it at.
+func (e *Enricher) captureScreenshot(ctx context.Context, id, target string) (string, error) {
+	endpoint := expandProviderURL(e.cfg.ScreenshotProviderURL, target, e.cfg.ScreenshotAPIKey)
+	if err := checkURL(endpoint); err != nil {
+		return "", fmt.Errorf("screenshot provider URL is not usable: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", e.userAgent)
+	req.Header.Set("Accept", "image/webp,image/*;q=0.8")
+	if e.cfg.ScreenshotAPIKey != "" && !strings.Contains(e.cfg.ScreenshotProviderURL, "{key}") {
+		// Providers that take the key as a bearer token rather than in the URL.
+		req.Header.Set("Authorization", "Bearer "+e.cfg.ScreenshotAPIKey)
+	}
+
+	// The provider is configured by the operator, not supplied by a user, so it
+	// is allowed to be a private address.
+	resp, err := e.providerClient().Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return "", fmt.Errorf("screenshot provider returned %s", resp.Status)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "" && !strings.HasPrefix(strings.ToLower(ct), "image/") {
+		return "", fmt.Errorf("screenshot provider returned %s, not an image", ct)
+	}
+
+	if err := os.MkdirAll(e.cfg.MediaDir, 0o755); err != nil {
+		return "", fmt.Errorf("creating media directory: %w", err)
+	}
+	// Write to a temporary file first so a half-downloaded image is never served.
+	tmp, err := os.CreateTemp(e.cfg.MediaDir, id+".*.part")
+	if err != nil {
+		return "", fmt.Errorf("creating screenshot file: %w", err)
+	}
+	defer os.Remove(tmp.Name())
+
+	n, err := io.Copy(tmp, io.LimitReader(resp.Body, maxImageBytes))
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return "", fmt.Errorf("saving screenshot: %w", err)
+	}
+	if n == 0 {
+		return "", errors.New("screenshot provider returned an empty image")
+	}
+
+	final := filepath.Join(e.cfg.MediaDir, id+MediaExt)
+	if err := os.Rename(tmp.Name(), final); err != nil {
+		return "", fmt.Errorf("saving screenshot: %w", err)
+	}
+	return "/media/" + id + ".webp", nil
+}
+
+// providerClient talks to the configured screenshot provider. It shares the
+// enrichment timeout but not the private-address guard.
+func (e *Enricher) providerClient() *http.Client {
+	e.providerOnce.Do(func() {
+		e.provider = &http.Client{Timeout: e.cfg.EnrichTimeout}
+	})
+	return e.provider
+}
+
+// MediaExt is the extension screenshots are cached under on disk. The public
+// path always ends in .webp per the API contract; the response carries the
+// image's real content type.
+const MediaExt = ".img"
+
+// expandProviderURL fills a provider template. {url} is percent-encoded,
+// {url_raw} is not, and {key} is the configured API key.
+func expandProviderURL(template, target, key string) string {
+	r := strings.NewReplacer(
+		"{url}", url.QueryEscape(target),
+		"{url_raw}", target,
+		"{key}", url.QueryEscape(key),
+	)
+	out := r.Replace(template)
+	if out == template {
+		// No placeholder: assume the provider takes the URL as a trailing path
+		// segment, the shape thum.io and friends use.
+		out = strings.TrimSuffix(template, "/") + "/" + target
+	}
+	return out
+}

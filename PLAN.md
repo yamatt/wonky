@@ -23,6 +23,194 @@ A minimal, self-hosted, single-binary bookmark sharing service built in **Go** w
 CREATE TABLE bookmarks (
     id         TEXT PRIMARY KEY,           -- First 12 chars of SHA-256(url)
     url        TEXT NOT NULL UNIQUE,       -- Prevents duplicate entries
-    metadata   TEXT NOT NULL DEFAULT '{}', -- JSON: title, description, screenshot_path, notes
+    metadata   TEXT NOT NULL DEFAULT '{}', -- JSON: title, description, screenshot_path
+                                           -- (notes moved to its own column in Phase 2)
     created_at TEXT NOT NULL               -- ISO-8601 UTC timestamp
 );
+```
+
+### Phase 3 Tables (Federation)
+
+```sql
+CREATE TABLE ap_followers (
+    actor_id     TEXT PRIMARY KEY,         -- e.g., [https://mastodon.social/users/friend](https://mastodon.social/users/friend)
+    inbox_url    TEXT NOT NULL,
+    shared_inbox TEXT,
+    created_at   TEXT NOT NULL
+);
+
+CREATE TABLE ap_keys (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    private_pem TEXT NOT NULL,             -- RSA-2048 keypair generated on first boot
+    public_pem  TEXT NOT NULL
+);
+```
+
+---
+
+## Phase 1: MVP (Contract, Core Service, Auth & Svelte SPA)
+
+**Goal:** Define the OpenAPI contract, save bookmarks via the web UI or API, fetch metadata/screenshots, browse them in a clean SPA, and share via RSS.
+
+**Status: built.** Code lives in `src/server` (Go) and `src/ui` (Svelte), with
+`openapi.yaml` at the root as the source of truth for both. Deploys to Fly.io
+from a `scratch` image (not yet deployed: `FLY_API_TOKEN` is still to be set). Three things ended up differing from this plan:
+
+* Sessions are signed with an **Ed25519 key pair** rather than a shared
+  `SESSION_SECRET`, and last **12 hours**. Stateless still, so there is no
+  server-side revocation; the short lifetime is what bounds a leaked cookie.
+* Screenshots are cached to **local disk only** — the S3/Backblaze option below
+  was not built.
+* `POST /api/bookmarks` **upserts** on the URL hash, so re-saving a URL merges
+  into the existing bookmark instead of conflicting.
+
+A `GET /health` endpoint was added for the Fly.io health check. `?q=` search is
+left to Phase 2 as planned.
+
+### API Contract (`openapi.yaml`)
+
+* [x] Author `openapi.yaml` covering all Phase 1 endpoints, request/response schemas, pagination, error shapes, and the cookie-based auth security scheme.
+
+* [x] Set up codegen scripts (e.g., `oapi-codegen` / `ogen` for Go server stubs & models, and `openapi-typescript` for the Svelte SPA).
+* [x] Serve the spec itself at `GET /api/openapi.yaml` (or embed it for docs/tooling).
+
+### Backend (`Go` + `net/http` + `modernc.org/sqlite`)
+
+* [x] Set up Go project structure with `CGO_ENABLED=0` build and `//go:embed all:dist` SPA fallback.
+
+* [x] Implement SQLite initialization and the `bookmarks` table.
+* [x] Implement Pocket ID OIDC authentication (`coreos/go-oidc/v3` + `golang.org/x/oauth2`):
+  * `GET /auth/login` (with PKCE + state cookie)
+  * `GET /auth/callback` (verify ID token, create `HttpOnly` session cookie keyed on `sub`)
+  * `POST /auth/logout`
+* [x] Implement `requireAuth` middleware checking the `HttpOnly` session cookie.
+* [x] Implement the OpenAPI-defined HTTP API:
+  * `GET /api/bookmarks` (paginated list ordered by `created_at DESC`)
+  * `POST /api/bookmarks` (upsert by deterministic URL hash, return immediately)
+  * `PATCH /api/bookmarks/{id}` (edit title/notes)
+  * `DELETE /api/bookmarks/{id}`
+  * `GET /feed.xml` (public RSS/Atom feed)
+* [x] Async background enrichment on `POST /api/bookmarks`:
+  * Fetch HTML `<title>` and `og:description` (with fallback to submitted metadata).
+  * Pluggable external screenshot provider (e.g., Thum.io / ScreenshotOne / Firecrawl) via env var; save cached WebP/PNG to local disk and serve at `GET /media/{id}.webp`. (S3-compatible storage not built.)
+
+### Frontend (`Svelte` + `Vite` + `TypeScript`)
+
+* [x] Configure Vite proxy to `http://localhost:8080` for local development.
+
+* [x] Consume generated TypeScript types/client from `openapi.yaml`.
+* [x] Build bookmark feed view (card grid/list with screenshot thumbnail, title, domain, description, date).
+* [x] Build bookmark management UI (quick-add URL form, edit notes, delete).
+* [x] Add link to `/feed.xml` in the header and `<link rel="alternate" type="application/rss+xml">`.
+
+---
+
+## Phase 2: Tagging & Search
+
+**Goal:** Categorize bookmarks and filter/discover them quickly.
+
+**Status: tagging built, search still to do.** `notes` was also promoted out of
+the `metadata` JSON into its own column at the same time, on the principle that
+anything a person types should be queryable and anything fetched on their
+behalf can stay in the JSON. Schema changes now run as numbered migrations
+tracked by SQLite's `user_version`, and migration 2 backfills existing notes out
+of the JSON, so deployed instances upgrade without losing anything.
+
+* [x] Update `openapi.yaml` first (add `tags` field, `?tag=` query param, and `GET /api/tags`) and regenerate Go/TS code. `?q=` waits for search.
+* [x] Promote tags to a `bookmark_tags(bookmark_id, tag)` join table, rather than keeping them in the `metadata` JSON. Tags are normalized (lower case, spaces to hyphens), de-duplicated and sorted; deleting a bookmark takes its tags with it by foreign key.
+* [x] Update API handlers:
+  * `GET /api/bookmarks?tag=<tag>` — one tag for now, not several.
+  * `GET /api/tags` (list tags with counts)
+  * `PATCH /api/bookmarks/{id}` support for adding/removing tags. `PATCH` replaces the whole set; `POST` adds to it, so re-saving a link cannot wipe tags added by hand.
+* [x] Update Svelte SPA with tag chips on bookmark cards, a tag filter bar and inline tag editing. The filter lives in the URL, so a filtered view can be shared and the back button works.
+* [ ] `GET /tags/{tag}/feed.xml` (per-tag RSS feeds). Tags do appear as `<category>` elements in the main feed.
+* [ ] Update SQLite with an **FTS5** virtual table for instant full-text search across URL, title, description, notes, and tags (`GET /api/bookmarks?q=<query>`).
+* [ ] Add a search input to the SPA.
+
+---
+
+## Phase 3: ActivityPub Federation
+
+**Goal:** Let friends follow your bookmark stream from Mastodon, GoToSocial, or other Fediverse servers.
+
+* [ ] Generate and persist an RSA-2048 keypair in `ap_keys` on first boot.
+* [ ] Implement the 4 core ActivityPub endpoints:
+  * `GET /.well-known/webfinger?resource=acct:<user>@<domain>`
+  * `GET /ap/actor` (`Person` JSON-LD document with `publicKeyPem`, `inbox`, `outbox`)
+  * `POST /ap/inbox` (verify incoming HTTP Signatures; handle `Follow` with `Accept` reply and `Undo` Follow)
+  * `GET /ap/outbox` (`OrderedCollection` of recent bookmarks as `Create` → `Note`)
+* [ ] Add HTTP Signatures helper (e.g., `go-ap/auth` or `yukimochi/httpsig`) for signing outbound `POST` requests.
+* [ ] Broadcast new bookmarks asynchronously as `Note` objects (title, link, description, screenshot `attachment`, and hashtags from Phase 2 tags) to each unique `shared_inbox` / `inbox_url` in `ap_followers`.
+* [ ] Update `openapi.yaml` if exposing federation status/follower count to the SPA, and display `@user@domain` in the UI.
+
+---
+
+## Phase 4: Firefox WebExtension
+
+**Goal:** Seamless, automatic bookmark capture directly from Firefox using the existing browser session cookie.
+
+* [ ] Minimal MV3 extension (`manifest.json`, `background.js`).
+* [ ] Align request payloads with `openapi.yaml` (`POST /api/bookmarks`).
+* [ ] Include `host_permissions` for `BASE_URL` and send `credentials: "include"` on `fetch()` calls.
+* [ ] Allow `moz-extension://` origin in any CSRF/Origin check on the Go backend.
+* [ ] Watch a configurable bookmark folder (e.g., `Shared`) via `browser.bookmarks.onCreated` and `onMoved`.
+* [ ] One-click toolbar button (`browser.action.onClicked`) to save the active tab.
+* [ ] Tiny `options.html` / `options.js` to configure API URL and watched folder name in `browser.storage.local`.
+* [ ] Optionally map sub-folders under `Shared/` directly to tags from Phase 2.
+
+---
+
+## Configuration (Environment Variables)
+
+```bash
+LISTEN_ADDR=:8080
+BASE_URL=https://bookmarks.example.com
+DB_PATH=/data/bookmarks.db
+MEDIA_DIR=/data/media
+SITE_TITLE=Wonky
+
+# Pocket ID (OIDC)
+OIDC_ISSUER_URL=https://id.example.com
+OIDC_CLIENT_ID=...
+OIDC_CLIENT_SECRET=...              # optional: PKCE alone is supported
+OIDC_REDIRECT_URL=https://bookmarks.example.com/auth/callback
+OIDC_SCOPES=openid,profile,email
+
+# Session cookie signing. An Ed25519 private key, generated out of band and
+# held as a secret (a Fly.io secret in deployment). The public half is derived
+# from it, so there is nothing else to generate or distribute.
+#   openssl genpkey -algorithm ed25519
+# Accepts PEM, or base64 of that PEM where newlines are awkward to pass.
+SESSION_PRIVATE_KEY=...
+SESSION_LIFETIME=12h                # also how long a leaked cookie stays usable
+SECURE_COOKIES=                     # defaults from the BASE_URL scheme
+
+# Restrict writes to these immutable OIDC `sub` claims. Empty means any user
+# the identity provider lets through may write.
+ALLOWED_SUBS=
+
+# Origins allowed to make credentialed requests, for the extension (Phase 4)
+CORS_ORIGINS=
+
+# Optional external screenshot API
+SCREENSHOT_PROVIDER_URL=
+SCREENSHOT_API_KEY=
+
+# Background metadata fetching
+ENRICH_TIMEOUT=15s
+ENRICH_ALLOW_PRIVATE=false          # block fetches to private/loopback addresses
+
+LOG_LEVEL=info
+
+# ActivityPub (Phase 3)
+AP_USERNAME=bookmarks
+```
+
+---
+
+## Deployment
+
+* [x] Multi-stage `Dockerfile`: build Svelte `dist/` with Node, then compile static Go binary (`CGO_ENABLED=0`) into a distroless/scratch image. Final image is `scratch`; the binary carries its own TLS roots.
+
+* [x] Mount persistent volume for `DB_PATH` and `MEDIA_DIR` (or replicate SQLite via Litestream to Backblaze B2). Fly.io volume at `/data`; Litestream not set up.
+* [ ] Register `${BASE_URL}/auth/callback` in Pocket ID.

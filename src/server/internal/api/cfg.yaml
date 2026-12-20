@@ -1,0 +1,15 @@
+# oapi-codegen configuration. The API surface is generated from ../../openapi.yaml;
+# never edit openapi.gen.go by hand.
+package: api
+output: openapi.gen.go
+generate:
+  models: true
+  std-http-server: true
+  embedded-spec: true
+output-options:
+  nullable-type: true
+  # net/http routing patterns require a wildcard to span a whole path segment,
+  # so "/media/{id}.webp" cannot be registered on a ServeMux. The operation
+  # stays in the contract and is routed by hand in router.go.
+  exclude-operation-ids:
+    - getScreenshot

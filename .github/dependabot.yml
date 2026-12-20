@@ -29,4 +29,34 @@ updates:
         update-types: ["minor", "patch"]
     labels:
       - dependency
-      - python
+      - go
+  - package-ecosystem: "npm"
+    directory: "/src/ui" # Svelte single-page interface
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    assignees:
+      - yamatt
+    groups:
+      minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    labels:
+      - dependency
+      - javascript
+  - package-ecosystem: "docker"
+    directory: "/" # Dockerfile base images
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    assignees:
+      - yamatt
+    groups:
+      minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    labels:
+      - dependency
+      - docker

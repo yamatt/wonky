@@ -1,0 +1,193 @@
+// Package config loads Wonky's configuration from the environment.
+//
+// Everything has a usable default except the OIDC settings: without them the
+// instance starts read-only, which is fine for a first look but means nobody
+// can add a bookmark.
+package config
+
+import (
+	"fmt"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config is the fully resolved configuration for one instance.
+type Config struct {
+	ListenAddr string
+	BaseURL    string
+	DBPath     string
+	MediaDir   string
+	SiteTitle  string
+
+	// Pocket ID (OIDC). ClientSecret is optional: a public client relying on
+	// PKCE alone works too.
+	Issuer       string
+	ClientID     string
+	ClientSecret string
+	RedirectURL  string
+	Scopes       []string
+
+	// SessionPrivateKey is the PEM Ed25519 key that signs session cookies,
+	// generated out of band and supplied as a secret. Parsed by the auth
+	// package; empty means a throwaway key is generated at boot.
+	SessionPrivateKey string
+	SessionLifetime   time.Duration
+	SecureCookies     bool
+
+	// AllowedSubs restricts who may write, by immutable OIDC subject claim.
+	// Empty means anyone Pocket ID authenticates may write.
+	AllowedSubs []string
+
+	// CORSOrigins are extra origins allowed to make credentialed requests, for
+	// the Firefox extension (e.g. moz-extension://<uuid>).
+	CORSOrigins []string
+
+	// Screenshots: an external provider URL template. {url} is replaced with
+	// the percent-encoded bookmark URL, {url_raw} with the URL as-is (some
+	// providers want it unescaped) and {key} with SCREENSHOT_API_KEY.
+	ScreenshotProviderURL string
+	ScreenshotAPIKey      string
+
+	// EnrichTimeout bounds each outbound fetch for title/description/screenshot.
+	EnrichTimeout time.Duration
+	// EnrichAllowPrivate permits enrichment fetches to private and loopback
+	// addresses. Off by default so a bookmark URL cannot be used to probe the
+	// network the instance sits on.
+	EnrichAllowPrivate bool
+
+	Version string
+}
+
+// AuthEnabled reports whether OIDC is configured. Without it the instance is
+// read-only.
+func (c *Config) AuthEnabled() bool { return c.Issuer != "" && c.ClientID != "" }
+
+// ScreenshotsEnabled reports whether a screenshot provider is configured.
+func (c *Config) ScreenshotsEnabled() bool { return c.ScreenshotProviderURL != "" }
+
+// CanWrite reports whether the given OIDC subject may modify bookmarks.
+func (c *Config) CanWrite(sub string) bool {
+	if sub == "" {
+		return false
+	}
+	if len(c.AllowedSubs) == 0 {
+		return true
+	}
+	for _, s := range c.AllowedSubs {
+		if s == sub {
+			return true
+		}
+	}
+	return false
+}
+
+// Load reads configuration from the environment.
+func Load(version string) (*Config, error) {
+	c := &Config{
+		ListenAddr:            env("LISTEN_ADDR", ":8080"),
+		BaseURL:               strings.TrimSuffix(defaultBaseURL(), "/"),
+		DBPath:                env("DB_PATH", "wonky.db"),
+		MediaDir:              env("MEDIA_DIR", "media"),
+		SiteTitle:             env("SITE_TITLE", "Wonky"),
+		Issuer:                strings.TrimSuffix(os.Getenv("OIDC_ISSUER_URL"), "/"),
+		ClientID:              os.Getenv("OIDC_CLIENT_ID"),
+		ClientSecret:          os.Getenv("OIDC_CLIENT_SECRET"),
+		RedirectURL:           os.Getenv("OIDC_REDIRECT_URL"),
+		Scopes:                splitList(env("OIDC_SCOPES", "openid,profile,email")),
+		SessionPrivateKey:     os.Getenv("SESSION_PRIVATE_KEY"),
+		SessionLifetime:       12 * time.Hour,
+		AllowedSubs:           splitList(os.Getenv("ALLOWED_SUBS")),
+		CORSOrigins:           splitList(os.Getenv("CORS_ORIGINS")),
+		ScreenshotProviderURL: os.Getenv("SCREENSHOT_PROVIDER_URL"),
+		ScreenshotAPIKey:      os.Getenv("SCREENSHOT_API_KEY"),
+		EnrichTimeout:         15 * time.Second,
+		Version:               version,
+	}
+
+	u, err := url.Parse(c.BaseURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return nil, fmt.Errorf("BASE_URL must be an absolute URL, got %q", c.BaseURL)
+	}
+	c.SecureCookies = u.Scheme == "https"
+
+	if c.RedirectURL == "" {
+		c.RedirectURL = c.BaseURL + "/auth/callback"
+	}
+
+	if err := parseDuration("SESSION_LIFETIME", &c.SessionLifetime); err != nil {
+		return nil, err
+	}
+	if err := parseDuration("ENRICH_TIMEOUT", &c.EnrichTimeout); err != nil {
+		return nil, err
+	}
+	if err := parseBool("SECURE_COOKIES", &c.SecureCookies); err != nil {
+		return nil, err
+	}
+	if err := parseBool("ENRICH_ALLOW_PRIVATE", &c.EnrichAllowPrivate); err != nil {
+		return nil, err
+	}
+
+	return c, nil
+}
+
+// defaultBaseURL resolves the instance's public URL.
+//
+// Fly.io injects FLY_APP_NAME into every machine, so a deployment on a
+// fly.dev hostname needs no configuration and nothing identifying the app has
+// to be committed. Set BASE_URL explicitly for a custom domain, or anywhere
+// else.
+func defaultBaseURL() string {
+	if v := os.Getenv("BASE_URL"); v != "" {
+		return v
+	}
+	if app := os.Getenv("FLY_APP_NAME"); app != "" {
+		return "https://" + app + ".fly.dev"
+	}
+	return "http://localhost:8080"
+}
+
+func env(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func parseDuration(key string, dst *time.Duration) error {
+	v := os.Getenv(key)
+	if v == "" {
+		return nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	*dst = d
+	return nil
+}
+
+func parseBool(key string, dst *bool) error {
+	v := os.Getenv(key)
+	if v == "" {
+		return nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	*dst = b
+	return nil
+}
+
+func splitList(v string) []string {
+	var out []string
+	for _, part := range strings.Split(v, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}

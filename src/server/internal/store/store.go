@@ -1,0 +1,505 @@
+// Package store is Wonky's SQLite persistence layer.
+//
+// Phase 1 keeps a single flat table: identity is derived from the URL and
+// everything descriptive lives in a JSON metadata document, so new fields need
+// no migration.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite" // pure-Go driver, so CGO_ENABLED=0 still works
+)
+
+// ErrNotFound is returned when no bookmark has the requested id.
+var ErrNotFound = errors.New("bookmark not found")
+
+// Bookmark mirrors one row of the bookmarks table, with its tags.
+//
+// Metadata holds what was fetched on the person's behalf (title, description,
+// screenshot path). What they typed — notes and tags — is stored properly, so
+// it can be queried and indexed.
+type Bookmark struct {
+	ID        string
+	URL       string
+	Notes     string
+	Tags      []string
+	Metadata  json.RawMessage
+	CreatedAt time.Time
+}
+
+// Patch describes a change to an existing bookmark. A nil field is left alone.
+type Patch struct {
+	Metadata json.RawMessage
+	Notes    *string
+	// Tags replaces the whole set, but only when SetTags is true: an empty
+	// slice with SetTags clears them.
+	Tags    []string
+	SetTags bool
+}
+
+// Store owns the database handle.
+type Store struct {
+	db *sql.DB
+}
+
+// Open connects to the SQLite database at path, creating it if needed, and
+// applies the schema.
+func Open(ctx context.Context, path string) (*Store, error) {
+	dsn := path
+	if !strings.HasPrefix(path, "file:") {
+		dsn = "file:" + filepath.Clean(path)
+	}
+	// WAL keeps readers from blocking the writer; busy_timeout covers the rest.
+	dsn += "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(on)"
+
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("opening %s: %w", path, err)
+	}
+	// SQLite takes one writer at a time; a small pool avoids lock churn.
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(4)
+	db.SetConnMaxIdleTime(time.Hour)
+
+	s := &Store{db: db}
+	if err := db.PingContext(ctx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("connecting to %s: %w", path, err)
+	}
+	if err := s.migrate(ctx); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// Close releases the database handle.
+func (s *Store) Close() error { return s.db.Close() }
+
+// Ping checks that the database is reachable.
+func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
+
+// migrations are applied in order, tracked by SQLite's user_version. Never
+// edit one that has shipped; add another.
+var migrations = []string{
+	// 1: the Phase 1 table. Fetched metadata lives in a JSON document so new
+	// descriptive fields need no migration.
+	`
+CREATE TABLE IF NOT EXISTS bookmarks (
+    id         TEXT PRIMARY KEY,           -- First 12 chars of SHA-256(url)
+    url        TEXT NOT NULL UNIQUE,       -- Prevents duplicate entries
+    metadata   TEXT NOT NULL DEFAULT '{}', -- JSON: title, description, screenshot_path
+    created_at TEXT NOT NULL               -- ISO-8601 UTC timestamp
+);
+CREATE INDEX IF NOT EXISTS bookmarks_created_at ON bookmarks (created_at DESC);
+`,
+
+	// 2: notes become a column of their own, and tags get a join table.
+	// Anything a person types is now first-class; the JSON keeps only what was
+	// fetched on their behalf.
+	`
+ALTER TABLE bookmarks ADD COLUMN notes TEXT NOT NULL DEFAULT '';
+
+UPDATE bookmarks
+   SET notes = COALESCE(json_extract(metadata, '$.notes'), ''),
+       metadata = json_remove(metadata, '$.notes')
+ WHERE json_extract(metadata, '$.notes') IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS bookmark_tags (
+    bookmark_id TEXT NOT NULL REFERENCES bookmarks (id) ON DELETE CASCADE,
+    tag         TEXT NOT NULL,
+    PRIMARY KEY (bookmark_id, tag)
+);
+CREATE INDEX IF NOT EXISTS bookmark_tags_tag ON bookmark_tags (tag);
+`,
+}
+
+// migrate brings the database up to the current schema version, running only
+// the steps it has not seen.
+func (s *Store) migrate(ctx context.Context) error {
+	var version int
+	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return fmt.Errorf("reading schema version: %w", err)
+	}
+	if version > len(migrations) {
+		return fmt.Errorf("the database is at schema version %d, newer than this build understands (%d)",
+			version, len(migrations))
+	}
+
+	for i := version; i < len(migrations); i++ {
+		if err := s.applyMigration(ctx, i+1, migrations[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) applyMigration(ctx context.Context, version int, statements string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("starting migration %d: %w", version, err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+
+	if _, err := tx.ExecContext(ctx, statements); err != nil {
+		return fmt.Errorf("applying migration %d: %w", version, err)
+	}
+	// PRAGMA does not take a bound parameter, and version is an int from this
+	// package rather than anything a request supplies.
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", version)); err != nil {
+		return fmt.Errorf("recording migration %d: %w", version, err)
+	}
+	return tx.Commit()
+}
+
+// Upsert inserts a bookmark, or updates the existing row for the same URL. It
+// reports whether a new bookmark was created.
+//
+// Posting a URL twice is an update rather than a duplicate: the id is derived
+// from the URL, so the two are the same bookmark by construction. Notes are
+// overwritten only when non-empty and tags are added rather than replaced, so
+// re-saving a link never quietly discards what was already there.
+func (s *Store) Upsert(ctx context.Context, b Bookmark, merge func(existing json.RawMessage) (json.RawMessage, error)) (Bookmark, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Bookmark{}, false, fmt.Errorf("starting transaction: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+
+	var (
+		existingMeta  string
+		existingNotes string
+	)
+	err = tx.QueryRowContext(ctx,
+		`SELECT metadata, notes FROM bookmarks WHERE id = ?`, b.ID).
+		Scan(&existingMeta, &existingNotes)
+
+	created := errors.Is(err, sql.ErrNoRows)
+	switch {
+	case created:
+		meta := b.Metadata
+		if len(meta) == 0 {
+			meta = json.RawMessage("{}")
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO bookmarks (id, url, metadata, notes, created_at) VALUES (?, ?, ?, ?, ?)`,
+			b.ID, b.URL, string(meta), b.Notes, formatTime(b.CreatedAt),
+		); err != nil {
+			return Bookmark{}, false, fmt.Errorf("inserting bookmark: %w", err)
+		}
+
+	case err != nil:
+		return Bookmark{}, false, fmt.Errorf("reading bookmark: %w", err)
+
+	default:
+		merged, err := merge(json.RawMessage(existingMeta))
+		if err != nil {
+			return Bookmark{}, false, err
+		}
+		notes := existingNotes
+		if b.Notes != "" {
+			notes = b.Notes
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE bookmarks SET metadata = ?, notes = ? WHERE id = ?`,
+			string(merged), notes, b.ID); err != nil {
+			return Bookmark{}, false, fmt.Errorf("updating bookmark: %w", err)
+		}
+	}
+
+	if err := addTags(ctx, tx, b.ID, b.Tags); err != nil {
+		return Bookmark{}, false, err
+	}
+
+	stored, err := get(ctx, tx, b.ID)
+	if err != nil {
+		return Bookmark{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Bookmark{}, false, fmt.Errorf("committing bookmark: %w", err)
+	}
+	return stored, created, nil
+}
+
+// Get returns one bookmark by id.
+func (s *Store) Get(ctx context.Context, id string) (Bookmark, error) {
+	return get(ctx, s.db, id)
+}
+
+func get(ctx context.Context, q queryer, id string) (Bookmark, error) {
+	row := q.QueryRowContext(ctx,
+		`SELECT id, url, metadata, notes, created_at FROM bookmarks WHERE id = ?`, id)
+	b, err := scan(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Bookmark{}, ErrNotFound
+	}
+	if err != nil {
+		return Bookmark{}, err
+	}
+	tags, err := tagsFor(ctx, q, id)
+	if err != nil {
+		return Bookmark{}, err
+	}
+	b.Tags = tags
+	return b, nil
+}
+
+// List returns a page of bookmarks, newest first, with the total number of
+// rows matching. An empty tag lists everything.
+func (s *Store) List(ctx context.Context, tag string, limit, offset int) ([]Bookmark, int64, error) {
+	where, args := "", []any{}
+	if tag != "" {
+		where = ` WHERE EXISTS (
+                    SELECT 1 FROM bookmark_tags t
+                     WHERE t.bookmark_id = bookmarks.id AND t.tag = ?)`
+		args = append(args, tag)
+	}
+
+	var total int64
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM bookmarks`+where, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting bookmarks: %w", err)
+	}
+
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, url, metadata, notes, created_at FROM bookmarks`+where+
+			` ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+		append(append([]any{}, args...), limit, offset)...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing bookmarks: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]Bookmark, 0, limit)
+	for rows.Next() {
+		b, err := scan(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		items = append(items, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("listing bookmarks: %w", err)
+	}
+
+	if err := attachTags(ctx, s.db, items); err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
+
+// Update applies a patch to an existing bookmark and returns the stored result.
+func (s *Store) Update(ctx context.Context, id string, p Patch) (Bookmark, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Bookmark{}, fmt.Errorf("starting transaction: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+
+	var exists bool
+	if err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM bookmarks WHERE id = ?)`, id).Scan(&exists); err != nil {
+		return Bookmark{}, fmt.Errorf("reading bookmark: %w", err)
+	}
+	if !exists {
+		return Bookmark{}, ErrNotFound
+	}
+
+	if p.Metadata != nil {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE bookmarks SET metadata = ? WHERE id = ?`, string(p.Metadata), id); err != nil {
+			return Bookmark{}, fmt.Errorf("updating metadata: %w", err)
+		}
+	}
+	if p.Notes != nil {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE bookmarks SET notes = ? WHERE id = ?`, *p.Notes, id); err != nil {
+			return Bookmark{}, fmt.Errorf("updating notes: %w", err)
+		}
+	}
+	if p.SetTags {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM bookmark_tags WHERE bookmark_id = ?`, id); err != nil {
+			return Bookmark{}, fmt.Errorf("clearing tags: %w", err)
+		}
+		if err := addTags(ctx, tx, id, p.Tags); err != nil {
+			return Bookmark{}, err
+		}
+	}
+
+	updated, err := get(ctx, tx, id)
+	if err != nil {
+		return Bookmark{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Bookmark{}, fmt.Errorf("committing bookmark: %w", err)
+	}
+	return updated, nil
+}
+
+// UpdateMetadata replaces just the metadata document, which is what background
+// enrichment does.
+func (s *Store) UpdateMetadata(ctx context.Context, id string, metadata json.RawMessage) (Bookmark, error) {
+	return s.Update(ctx, id, Patch{Metadata: metadata})
+}
+
+// Delete removes a bookmark. Its tags go with it, by foreign key.
+func (s *Store) Delete(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM bookmarks WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("deleting bookmark: %w", err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// TagCount is a tag and how many bookmarks carry it.
+type TagCount struct {
+	Tag   string
+	Count int64
+}
+
+// ListTags returns every tag in use, most used first, then alphabetically.
+func (s *Store) ListTags(ctx context.Context) ([]TagCount, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT tag, COUNT(*) AS n FROM bookmark_tags
+		  GROUP BY tag ORDER BY n DESC, tag ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("listing tags: %w", err)
+	}
+	defer rows.Close()
+
+	out := []TagCount{}
+	for rows.Next() {
+		var t TagCount
+		if err := rows.Scan(&t.Tag, &t.Count); err != nil {
+			return nil, fmt.Errorf("reading tag: %w", err)
+		}
+		out = append(out, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing tags: %w", err)
+	}
+	return out, nil
+}
+
+// addTags adds tags to a bookmark, ignoring any it already carries.
+func addTags(ctx context.Context, q queryer, id string, tags []string) error {
+	for _, tag := range tags {
+		if _, err := q.ExecContext(ctx,
+			`INSERT INTO bookmark_tags (bookmark_id, tag) VALUES (?, ?)
+			 ON CONFLICT (bookmark_id, tag) DO NOTHING`, id, tag); err != nil {
+			return fmt.Errorf("tagging bookmark: %w", err)
+		}
+	}
+	return nil
+}
+
+func tagsFor(ctx context.Context, q queryer, id string) ([]string, error) {
+	rows, err := q.QueryContext(ctx,
+		`SELECT tag FROM bookmark_tags WHERE bookmark_id = ? ORDER BY tag`, id)
+	if err != nil {
+		return nil, fmt.Errorf("reading tags: %w", err)
+	}
+	defer rows.Close()
+
+	tags := []string{}
+	for rows.Next() {
+		var tag string
+		if err := rows.Scan(&tag); err != nil {
+			return nil, fmt.Errorf("reading tags: %w", err)
+		}
+		tags = append(tags, tag)
+	}
+	return tags, rows.Err()
+}
+
+// attachTags fills in the tags for a page of bookmarks in one query, rather
+// than one per bookmark.
+func attachTags(ctx context.Context, q queryer, items []Bookmark) error {
+	if len(items) == 0 {
+		return nil
+	}
+
+	placeholders := make([]string, len(items))
+	args := make([]any, len(items))
+	byID := make(map[string]*Bookmark, len(items))
+	for i := range items {
+		placeholders[i] = "?"
+		args[i] = items[i].ID
+		items[i].Tags = []string{}
+		byID[items[i].ID] = &items[i]
+	}
+
+	rows, err := q.QueryContext(ctx,
+		`SELECT bookmark_id, tag FROM bookmark_tags
+		  WHERE bookmark_id IN (`+strings.Join(placeholders, ",")+`)
+		  ORDER BY tag`, args...)
+	if err != nil {
+		return fmt.Errorf("reading tags: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id, tag string
+		if err := rows.Scan(&id, &tag); err != nil {
+			return fmt.Errorf("reading tags: %w", err)
+		}
+		if b, ok := byID[id]; ok {
+			b.Tags = append(b.Tags, tag)
+		}
+	}
+	return rows.Err()
+}
+
+// queryer is satisfied by both *sql.DB and *sql.Tx.
+type queryer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+type scanner interface{ Scan(dest ...any) error }
+
+func scan(row scanner) (Bookmark, error) {
+	var (
+		b         Bookmark
+		meta      string
+		createdAt string
+	)
+	if err := row.Scan(&b.ID, &b.URL, &meta, &b.Notes, &createdAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Bookmark{}, err
+		}
+		return Bookmark{}, fmt.Errorf("reading bookmark: %w", err)
+	}
+	b.Metadata = json.RawMessage(meta)
+	t, err := parseTime(createdAt)
+	if err != nil {
+		return Bookmark{}, fmt.Errorf("bookmark %s has an unreadable created_at %q: %w", b.ID, createdAt, err)
+	}
+	b.CreatedAt = t
+	return b, nil
+}
+
+func formatTime(t time.Time) string {
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+func parseTime(v string) (time.Time, error) {
+	t, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return t.UTC(), nil
+}

@@ -1,0 +1,528 @@
+openapi: 3.0.3
+info:
+  title: Wonky API
+  description: |
+    Federated bookmark sharing. This specification is the contract-first source of
+    truth: the Go server interface and the Svelte SPA client types are both
+    generated from it.
+
+    Reads are public (bookmarks are intended to be shared and federated); writes
+    require an authenticated session issued by Pocket ID (OIDC).
+  version: 0.1.0
+  license:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
+servers:
+  - url: /
+    description: This instance
+
+tags:
+  - name: bookmarks
+  - name: auth
+  - name: system
+
+paths:
+  /api/bookmarks:
+    get:
+      tags: [bookmarks]
+      operationId: listBookmarks
+      summary: List bookmarks, newest first
+      parameters:
+        - name: tag
+          in: query
+          description: Only bookmarks carrying this tag.
+          required: false
+          schema:
+            $ref: '#/components/schemas/Tag'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: A page of bookmarks.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookmarkPage'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [bookmarks]
+      operationId: createBookmark
+      summary: Create a bookmark
+      description: |
+        The identifier is derived from the URL (first 12 hex characters of its
+        SHA-256), so posting the same URL twice updates the existing bookmark
+        instead of duplicating it.
+
+        Returns as soon as the row is written. Fetching the page title,
+        description and screenshot happens in the background, so the metadata of
+        a freshly created bookmark may fill in a moment later.
+
+        Tags given here are *added* to any the bookmark already carries, and a
+        note is only overwritten when one is supplied, so re-saving a link never
+        quietly discards what was there. Use PATCH to replace or clear either.
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookmarkCreate'
+      responses:
+        '200':
+          description: An existing bookmark for this URL was updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Bookmark'
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Bookmark'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/bookmarks/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/BookmarkId'
+    get:
+      tags: [bookmarks]
+      operationId: getBookmark
+      summary: Fetch a single bookmark
+      responses:
+        '200':
+          description: The bookmark.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Bookmark'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Error'
+    patch:
+      tags: [bookmarks]
+      operationId: updateBookmark
+      summary: Update a bookmark's metadata
+      description: Only the supplied fields are changed. The URL is immutable.
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookmarkUpdate'
+      responses:
+        '200':
+          description: The updated bookmark.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Bookmark'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      tags: [bookmarks]
+      operationId: deleteBookmark
+      summary: Delete a bookmark
+      security:
+        - session: []
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/tags:
+    get:
+      tags: [bookmarks]
+      operationId: listTags
+      summary: List tags in use, with counts
+      description: Ordered by count, then alphabetically.
+      responses:
+        '200':
+          description: Every tag in use on this instance.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TagList'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/me:
+    get:
+      tags: [auth]
+      operationId: getCurrentUser
+      summary: Describe the current session
+      description: |
+        Always 200 so the SPA and the extension can discover auth state in one
+        call; `authenticated` reports whether a session cookie was presented.
+      responses:
+        '200':
+          description: The current session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /auth/login:
+    get:
+      tags: [auth]
+      operationId: login
+      summary: Begin the Pocket ID authorization code (PKCE) flow
+      parameters:
+        - name: next
+          in: query
+          description: Path within this instance to return to after login.
+          required: false
+          schema:
+            type: string
+      responses:
+        '302':
+          description: Redirect to the Pocket ID authorization endpoint.
+          headers:
+            Location:
+              schema:
+                type: string
+
+  /auth/callback:
+    get:
+      tags: [auth]
+      operationId: authCallback
+      summary: OIDC redirect URI
+      parameters:
+        - name: code
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: error
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '302':
+          description: Session cookie set; redirect back into the SPA.
+          headers:
+            Location:
+              schema:
+                type: string
+        default:
+          $ref: '#/components/responses/Error'
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Clear the session cookie
+      responses:
+        '204':
+          description: Signed out.
+
+  /feed.xml:
+    get:
+      tags: [system]
+      operationId: getFeed
+      summary: Public RSS feed of the most recent bookmarks
+      responses:
+        '200':
+          description: An RSS 2.0 document.
+          content:
+            application/rss+xml:
+              schema:
+                type: string
+
+  /media/{id}.webp:
+    get:
+      tags: [system]
+      operationId: getScreenshot
+      summary: Screenshot captured for a bookmark
+      description: |
+        Served from the media directory. The response carries the stored
+        image's own content type, which depends on the configured screenshot
+        provider.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/BookmarkId'
+      responses:
+        '200':
+          description: The screenshot.
+          content:
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: No screenshot has been captured for this bookmark.
+
+  /api/openapi.yaml:
+    get:
+      tags: [system]
+      operationId: getOpenapiSpec
+      summary: This specification
+      description: The contract this server was generated from, embedded in the binary.
+      responses:
+        '200':
+          description: The OpenAPI document.
+          content:
+            application/yaml:
+              schema:
+                type: string
+
+  /health:
+    get:
+      tags: [system]
+      operationId: getHealth
+      summary: Liveness and readiness probe
+      responses:
+        '200':
+          description: The service is up and the database is reachable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '503':
+          description: The service is not ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: wonky_session
+      description: |
+        HttpOnly, SameSite=Lax session cookie issued by `/auth/callback`. The
+        Firefox extension reuses it with `credentials: "include"`.
+
+  responses:
+    Unauthorized:
+      description: No valid session cookie, or this user may not write.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: No such bookmark.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error:
+      description: Unexpected error.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    BookmarkId:
+      type: string
+      description: First 12 hex characters of SHA-256(url).
+      pattern: '^[0-9a-f]{12}$'
+      example: 9f86d081884c
+
+    Metadata:
+      type: object
+      description: |
+        Fetched descriptive metadata, stored as a JSON document so new fields
+        need no migration. Anything a person types lives in its own column.
+      properties:
+        title:
+          type: string
+        description:
+          type: string
+        screenshot_path:
+          type: string
+          description: Path of a capture made by the Firefox extension, if any.
+      additionalProperties: true
+
+    Tag:
+      type: string
+      description: |
+        Lower-case, trimmed, with spaces turned into hyphens. The server
+        normalizes whatever it is given, so "Read Later" and "read-later" are
+        the same tag.
+      pattern: '^[a-z0-9][a-z0-9._-]*$'
+      maxLength: 50
+      example: read-later
+
+    TagCount:
+      type: object
+      required: [tag, count]
+      properties:
+        tag:
+          $ref: '#/components/schemas/Tag'
+        count:
+          type: integer
+          format: int64
+          description: How many bookmarks carry this tag.
+
+    TagList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TagCount'
+
+    Bookmark:
+      type: object
+      required: [id, url, notes, tags, metadata, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/BookmarkId'
+        url:
+          type: string
+          format: uri
+        notes:
+          type: string
+          description: Whatever the person saving it wrote. Empty when unset.
+        tags:
+          type: array
+          description: Normalized, de-duplicated and sorted.
+          items:
+            $ref: '#/components/schemas/Tag'
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+        created_at:
+          type: string
+          format: date-time
+          description: ISO-8601 UTC.
+
+    BookmarkCreate:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          format: uri
+        title:
+          type: string
+        description:
+          type: string
+        notes:
+          type: string
+        tags:
+          type: array
+          maxItems: 25
+          items:
+            $ref: '#/components/schemas/Tag'
+
+    BookmarkUpdate:
+      type: object
+      description: |
+        Only the supplied fields change. Supplying `tags` replaces the whole
+        set, so send the tags the bookmark should end up with.
+      properties:
+        title:
+          type: string
+        description:
+          type: string
+        notes:
+          type: string
+        tags:
+          type: array
+          maxItems: 25
+          items:
+            $ref: '#/components/schemas/Tag'
+
+    BookmarkPage:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Bookmark'
+        total:
+          type: integer
+          format: int64
+        limit:
+          type: integer
+          format: int32
+        offset:
+          type: integer
+          format: int32
+
+    Session:
+      type: object
+      required: [authenticated]
+      properties:
+        authenticated:
+          type: boolean
+        sub:
+          type: string
+          description: Immutable OIDC subject claim. Identity is keyed on this alone.
+        name:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        version:
+          type: string
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+        detail:
+          type: string

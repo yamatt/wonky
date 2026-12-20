@@ -1,1 +1,376 @@
 # Wonky
+
+A self-hosted bookmark sharing service: one static binary holding a Go API, an
+embedded Svelte interface and a SQLite database. Bookmarks are public to read
+and shared over RSS; writing needs a Pocket ID (OIDC) login.
+
+This is **Phase 1** of [PLAN.md](PLAN.md). Tagging and search (Phase 2),
+ActivityPub federation (Phase 3) and the Firefox extension (Phase 4) are not
+built yet, though the schema, the auth model and the CORS configuration are
+laid out to accommodate them.
+
+## What it does today
+
+- Save a URL from the web interface or the API, and have its title and
+  description fetched for you in the background.
+- Optionally capture a screenshot through an external provider.
+- Browse bookmarks as a card grid; edit the title, notes and tags, or delete.
+- Tag bookmarks and filter by tag, from the UI or the API.
+- Publish everything as an RSS feed at `/feed.xml`.
+- Sign in with Pocket ID, with the session kept in an `HttpOnly` cookie that
+  the Firefox extension will be able to reuse.
+
+## Contract first
+
+[`openapi.yaml`](openapi.yaml) is the source of truth. The Go server interface
+and models in [src/server/internal/api/openapi.gen.go](src/server/internal/api/openapi.gen.go) and
+the TypeScript types in [src/ui/src/lib/api/schema.d.ts](src/ui/src/lib/api/schema.d.ts)
+are both generated from it:
+
+```sh
+go generate ./...                  # Go server interface and models
+npm --prefix src/ui run generate   # TypeScript client types
+```
+
+CI regenerates and fails if the committed output has drifted, so the spec and
+the code cannot disagree. The running binary serves the exact spec it was built
+from at `/api/openapi.yaml`.
+
+| Endpoint | | |
+| --- | --- | --- |
+| `GET /api/bookmarks` | list, newest first, paginated, `?tag=` to filter | public |
+| `POST /api/bookmarks` | save a URL | session |
+| `GET /api/bookmarks/{id}` | one bookmark | public |
+| `PATCH /api/bookmarks/{id}` | edit title, description, notes or tags | session |
+| `DELETE /api/bookmarks/{id}` | remove it | session |
+| `GET /api/tags` | tags in use, with counts | public |
+| `GET /api/me` | current session | public |
+| `GET /auth/login` | start the OIDC flow | public |
+| `GET /auth/callback` | OIDC redirect URI | public |
+| `POST /auth/logout` | clear the session cookie | public |
+| `GET /feed.xml` | RSS 2.0 feed | public |
+| `GET /media/{id}.webp` | cached screenshot | public |
+| `GET /api/openapi.yaml` | this contract | public |
+| `GET /health` | liveness and readiness | public |
+
+Posting a URL twice is not a duplicate: the id is the first 12 hex characters
+of `SHA-256(url)`, so the second save merges into the first. On that second
+save tags are *added* and a note is overwritten only if one is supplied, so
+re-saving a link never discards what was already there. `PATCH` is how you
+replace or clear either.
+
+## How a bookmark is stored
+
+```sql
+CREATE TABLE bookmarks (
+    id         TEXT PRIMARY KEY,           -- first 12 chars of SHA-256(url)
+    url        TEXT NOT NULL UNIQUE,
+    metadata   TEXT NOT NULL DEFAULT '{}', -- JSON: title, description, screenshot_path
+    notes      TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL               -- ISO-8601 UTC
+);
+
+CREATE TABLE bookmark_tags (
+    bookmark_id TEXT NOT NULL REFERENCES bookmarks (id) ON DELETE CASCADE,
+    tag         TEXT NOT NULL,
+    PRIMARY KEY (bookmark_id, tag)
+);
+```
+
+The split is deliberate: **what a person types is a column, what was fetched on
+their behalf is JSON.** Notes and tags get queried, counted and (in time)
+indexed for search, so they are stored properly. Title, description and
+screenshot path are only ever read back out whole, so they live in `metadata`
+and new ones need no migration.
+
+Tags are normalized on the way in — lower-cased, trimmed, spaces turned into
+hyphens — so `Read Later`, `read later` and `read-later` are one tag. The same
+normalization is applied to `?tag=`, so the filter matches whatever you type.
+
+Schema changes run as numbered migrations tracked by SQLite's `user_version`,
+applied on startup. Upgrading an existing instance is just a deploy.
+
+## Running it
+
+### Locally
+
+```sh
+npm --prefix src/ui ci           # install the interface's dependencies
+npm --prefix src/ui run build    # build it into src/server/internal/web/dist
+CGO_ENABLED=0 go build -o wonky ./src/server
+./wonky
+```
+
+With no OIDC configured the instance starts read-only, which is enough to look
+around. To add bookmarks, point it at Pocket ID:
+
+```sh
+cp .env.example .env     # then fill in OIDC_ISSUER_URL and OIDC_CLIENT_ID
+set -a && source .env && set +a
+./wonky
+```
+
+### Developing the interface
+
+Run the Go server and Vite side by side. Vite proxies `/api`, `/auth`,
+`/media`, `/feed.xml` and `/health` to port 8080, so cookies stay same-origin
+exactly as they do in production:
+
+```sh
+go run ./src/server              # terminal one
+npm --prefix src/ui run dev      # terminal two, then open http://localhost:5173
+```
+
+To sign in while developing this way, set `BASE_URL=http://localhost:5173` for
+the Go server and register that origin's `/auth/callback` in Pocket ID. The
+redirect URI Wonky sends is derived from `BASE_URL`, so without this you are
+returned to port 8080 after login instead of to Vite.
+
+### With Docker
+
+```sh
+docker build -t wonky .
+docker run -p 8080:8080 -v wonky-data:/data \
+  -e BASE_URL=http://localhost:8080 wonky
+```
+
+The release image is `scratch` holding one statically linked binary and
+nothing else — no shell, no package manager, no certificate bundle. Outbound
+TLS works because the binary embeds Mozilla's root certificates through
+`golang.org/x/crypto/x509roots/fallback`, which is used only when the host
+supplies no roots of its own. That bundle is a build-time snapshot, so it stays
+current through dependency updates like any other package.
+
+## Setting up Pocket ID
+
+Wonky needs one OIDC client. Create it in Pocket ID with:
+
+- **Callback URL** — `${BASE_URL}/auth/callback`, matching exactly, scheme and
+  port included. Add one entry per origin you sign in from:
+  `https://bookmarks.example.com/auth/callback` for the deployed instance, and
+  `http://localhost:5173/auth/callback` if you develop against Vite.
+- **Client type** — either works. Wonky always uses PKCE, so a public client
+  with no secret is fine; set `OIDC_CLIENT_SECRET` only if you make it
+  confidential.
+- **Scopes** — `openid profile email`. `profile` is what supplies the display
+  name in the header; drop it and the interface just says "Signed in".
+
+Pocket ID decides who can reach the client at all, through its own users and
+groups. `ALLOWED_SUBS` is a second, narrower gate inside Wonky, and you only
+need it if the client is reachable by more people than should be able to write.
+
+To find the value for it, sign in and then open `/api/me` **in the same
+browser** — it reports the session from your cookie, so a bare `curl` would
+only ever say `{"authenticated":false}`:
+
+```json
+{ "authenticated": true, "sub": "a1b2c3d4-...", "name": "Ada" }
+```
+
+That `sub` is the immutable subject claim, and the only thing Wonky keys
+identity on. Set `ALLOWED_SUBS` to it (comma-separated for several people).
+
+### What to give Wonky, and how
+
+Three values are sensitive and belong in `fly secrets` — never in `fly.toml`,
+which is committed:
+
+| Secret | Needed | Where it comes from |
+| --- | --- | --- |
+| `SESSION_PRIVATE_KEY` | always, in production | `openssl genpkey -algorithm ed25519` |
+| `OIDC_CLIENT_SECRET` | only for a confidential client | Pocket ID, when you create the client |
+| `SCREENSHOT_API_KEY` | only if you use a paid provider | your screenshot provider |
+
+```sh
+# Generate the key to a file, keep a copy somewhere safe, then hand it to Fly.
+openssl genpkey -algorithm ed25519 -out session.key
+fly secrets set SESSION_PRIVATE_KEY="$(cat session.key)"
+
+fly secrets set OIDC_CLIENT_SECRET="..."
+```
+
+Pass the **whole** PEM document, `-----BEGIN PRIVATE KEY-----` and
+`-----END PRIVATE KEY-----` included. If your shell or CI mangles the newlines,
+either of these is accepted and resolves to the same key:
+
+```sh
+fly secrets set SESSION_PRIVATE_KEY="$(base64 -w0 session.key)"   # base64 of the PEM
+fly secrets set SESSION_PRIVATE_KEY="$(grep -v -- ----- session.key | tr -d '\n')"
+```
+
+`fly secrets set` restarts the machine, so the new key takes effect at once —
+and signs out anyone holding a session from the old one. Keep the file out of
+the repository (`*.pem`, `*.key` and `*.crt` are gitignored) and a copy of it
+somewhere durable: lose it and you cannot reissue the same sessions; leak it
+and anyone can mint one.
+
+Everything else is ordinary configuration and lives in `fly.toml` under `[env]`
+— `BASE_URL`, `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `ALLOWED_SUBS` and the rest.
+A client id is not a credential; it is in every authorization request the
+browser makes. Put it in `fly secrets` anyway if you would rather not have it
+in the repository, as both arrive as environment variables.
+
+`FLY_API_TOKEN` is not a Wonky variable at all: it is a GitHub Actions secret
+used by the deploy workflow.
+
+## Deploying to Fly.io
+
+[`fly.toml`](fly.toml) describes a single machine with one volume for the
+database and the screenshot cache. SQLite lives on that volume, so the app must
+not scale past one machine; `max_machines_running` enforces it.
+
+```sh
+fly launch --no-deploy --copy-config --name my-bookmarks
+fly volumes create wonky_data --size 1 --region lhr
+
+# See "Setting up Pocket ID" above for where these come from. Keep a copy of
+# the signing key: replacing it signs everyone out.
+fly secrets set SESSION_PRIVATE_KEY="$(openssl genpkey -algorithm ed25519)"
+
+# BASE_URL, OIDC_ISSUER_URL and OIDC_CLIENT_ID go in fly.toml under [env], and
+# BASE_URL must match the app's public URL.
+fly deploy
+```
+
+The deployed URL has to be registered as a callback URL in Pocket ID before
+anyone can sign in.
+
+Pushes to `main` deploy automatically through
+[.github/workflows/deploy.yml](.github/workflows/deploy.yml), which needs two
+secrets on the `production` environment:
+
+| GitHub secret | |
+| --- | --- |
+| `FLY_API_TOKEN` | `fly tokens create deploy -x 8760h` |
+| `FLY_APP_NAME` | your app's name, passed to `flyctl deploy --app` |
+
+### Keeping the app's identity out of the repository
+
+`fly.toml` names no app and sets no `BASE_URL`, so nothing committed here says
+where the instance lives. That costs you two small things:
+
+- **flyctl needs the app name passed in.** Locally, `fly deploy -a <app>`; in
+  CI, the `FLY_APP_NAME` secret above.
+- **`BASE_URL` has to come from somewhere.** On Fly it does not: the machine is
+  given `FLY_APP_NAME`, so the base URL defaults to `https://<app>.fly.dev`. On
+  a custom domain, set it as a secret rather than in `fly.toml`:
+
+  ```sh
+  fly secrets set BASE_URL="https://bookmarks.example.com"
+  ```
+
+Get `BASE_URL` wrong and sign-in breaks first: it is where the OIDC redirect
+URI comes from, and Pocket ID rejects any redirect it has not been told about.
+
+The machine suspends when idle and wakes on the first request, so an instance
+nobody is reading costs almost nothing.
+
+## Configuration
+
+| Variable | Default | |
+| --- | --- | --- |
+| `LISTEN_ADDR` | `:8080` | address to bind |
+| `BASE_URL` | `https://$FLY_APP_NAME.fly.dev`, else `http://localhost:8080` | the instance's public URL; see below |
+| `DB_PATH` | `wonky.db` | SQLite file |
+| `MEDIA_DIR` | `media` | screenshot cache |
+| `SITE_TITLE` | `Wonky` | shown in the interface and the feed |
+| `OIDC_ISSUER_URL` | — | Pocket ID issuer; unset means read-only |
+| `OIDC_CLIENT_ID` | — | Pocket ID client |
+| `OIDC_CLIENT_SECRET` | — | optional: PKCE alone is supported |
+| `OIDC_REDIRECT_URL` | `${BASE_URL}/auth/callback` | override if you front the app differently |
+| `OIDC_SCOPES` | `openid,profile,email` | requested scopes |
+| `SESSION_PRIVATE_KEY` | generated | PEM Ed25519 key signing the session cookie; unset means everyone is signed out on restart |
+| `SESSION_LIFETIME` | `12h` | how long a session lasts, and how long a leaked cookie stays usable |
+| `SECURE_COOKIES` | from `BASE_URL` | force the `Secure` flag on or off |
+| `ALLOWED_SUBS` | — | restrict writes to these OIDC subject claims |
+| `CORS_ORIGINS` | — | extra origins allowed credentialed requests, for the extension |
+| `SCREENSHOT_PROVIDER_URL` | — | provider template; see below |
+| `SCREENSHOT_API_KEY` | — | sent as `{key}` or as a bearer token |
+| `ENRICH_TIMEOUT` | `15s` | per-fetch timeout for background metadata |
+| `ENRICH_ALLOW_PRIVATE` | `false` | allow enrichment fetches to private addresses |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
+
+### Screenshots
+
+`SCREENSHOT_PROVIDER_URL` is a template. `{url}` is replaced with the
+percent-encoded bookmark URL, `{url_raw}` with the URL as it is, and `{key}`
+with `SCREENSHOT_API_KEY`. A template with no placeholder has the bookmark URL
+appended as a trailing path segment, which is the shape thum.io and similar
+services use:
+
+```sh
+SCREENSHOT_PROVIDER_URL=https://image.thum.io/get/width/1200
+SCREENSHOT_PROVIDER_URL='https://api.screenshotone.com/take?access_key={key}&url={url}'
+```
+
+Images are cached under `MEDIA_DIR` and served at `/media/{id}.webp`. The path
+is fixed by the contract; the response carries whatever content type the
+provider actually returned.
+
+## Identity and permissions
+
+Ownership is keyed on the OIDC `sub` claim and nothing else — never an email
+address or a username, both of which can be reassigned.
+
+A session is a stateless cookie signed with an Ed25519 key, which is what keeps
+Phase 1 to a single database table. The key is generated out of band and held
+as a secret:
+
+```sh
+openssl genpkey -algorithm ed25519     # -> SESSION_PRIVATE_KEY
+```
+
+Signing with a key rather than a shared secret means the verifying half can be
+published — useful if a proxy or a later phase ever needs to check a session
+without being able to mint one — and the cookie names the key that signed it,
+so a cookie from a replaced key is rejected as unknown rather than as corrupt.
+
+The trade-off to understand: **there is no server-side revocation.** Nothing is
+stored about a session, so `POST /auth/logout` clears the browser's cookie but
+cannot invalidate a copy of it. A leaked cookie stays usable until it expires,
+which is why `SESSION_LIFETIME` defaults to 12 hours — that window is the blast
+radius. Replacing `SESSION_PRIVATE_KEY` invalidates every session at once and
+is the only immediate lever. If per-session revocation matters to you later, a
+`sessions` table is the way to get it.
+
+Reads are public by design: bookmarks are meant to be shared, and Phase 3's
+federation endpoints will be public too. Writes need a session, and
+`ALLOWED_SUBS` narrows that to named users.
+
+Background metadata fetches refuse to connect to private, loopback and
+link-local addresses, so saving `http://169.254.169.254/` cannot be used to
+probe the network the instance runs on. Set `ENRICH_ALLOW_PRIVATE=true` if you
+are deliberately bookmarking things on your own LAN.
+
+## Layout
+
+```
+openapi.yaml                   the contract everything else is generated from
+spec.go                        embeds it, so the binary serves what it implements
+src/server/main.go             entry point
+src/server/internal/api/       handlers, routing, generated server interface
+src/server/internal/auth/      Pocket ID OIDC flow, session cookie, requireAuth
+src/server/internal/config/    environment configuration
+src/server/internal/enrich/    background title, description and screenshot fetching
+src/server/internal/feed/      RSS rendering
+src/server/internal/store/     SQLite schema and queries
+src/server/internal/web/       //go:embed of the built interface
+src/ui/                        Svelte 5 + Vite interface
+src/extension/                 Firefox WebExtension (Phase 4, not built yet)
+```
+
+## Tests
+
+```sh
+go test -race ./...              # Go tests
+npm --prefix src/ui run check    # type-check the interface
+go vet ./... && gofmt -l .       # lint
+```
+
+[.github/workflows/test.yml](.github/workflows/test.yml) runs all of this on
+every pull request, along with a container build and a smoke test against the
+running image.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,301 @@
+<script lang="ts">
+  import {
+    deleteBookmark,
+    updateBookmark,
+    RequestFailed,
+    type Bookmark,
+  } from "../api/client";
+  import { domainOf, formatDate, formatDateTime } from "../format";
+  import { formatTags, parseTags } from "../tags";
+
+  interface Props {
+    bookmark: Bookmark;
+    /** Whether the viewer may edit and delete. */
+    editable: boolean;
+    onchanged: (bookmark: Bookmark) => void;
+    onremoved: (id: string) => void;
+    /** Called when a tag chip is clicked, to filter by it. */
+    onfilter: (tag: string) => void;
+  }
+
+  let { bookmark, editable, onchanged, onremoved, onfilter }: Props = $props();
+
+  let editing = $state(false);
+  let busy = $state(false);
+  let error = $state<string | null>(null);
+  let confirmingDelete = $state(false);
+
+  // Drafts start from the current values each time the editor opens.
+  let draftTitle = $state("");
+  let draftNotes = $state("");
+  let draftTags = $state("");
+
+  const title = $derived(bookmark.metadata.title?.trim() || domainOf(bookmark.url));
+  const description = $derived(bookmark.metadata.description?.trim() ?? "");
+  const notes = $derived(bookmark.notes?.trim() ?? "");
+  const tags = $derived(bookmark.tags ?? []);
+  const screenshot = $derived(bookmark.metadata.screenshot_path ?? "");
+
+  function startEditing() {
+    draftTitle = bookmark.metadata.title ?? "";
+    draftNotes = bookmark.notes ?? "";
+    draftTags = formatTags(bookmark.tags ?? []);
+    error = null;
+    editing = true;
+  }
+
+  async function save() {
+    busy = true;
+    error = null;
+    try {
+      onchanged(
+        await updateBookmark(bookmark.id, {
+          title: draftTitle.trim(),
+          notes: draftNotes.trim(),
+          tags: parseTags(draftTags),
+        }),
+      );
+      editing = false;
+    } catch (err) {
+      error = describe(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function remove() {
+    busy = true;
+    error = null;
+    try {
+      await deleteBookmark(bookmark.id);
+      onremoved(bookmark.id);
+    } catch (err) {
+      error = describe(err);
+      confirmingDelete = false;
+    } finally {
+      busy = false;
+    }
+  }
+
+  function describe(err: unknown): string {
+    if (err instanceof RequestFailed) {
+      return err.detail ?? err.message;
+    }
+    return "Could not reach the server.";
+  }
+</script>
+
+<article class="card">
+  {#if screenshot}
+    <a class="shot" href={bookmark.url} rel="noreferrer noopener" target="_blank">
+      <img src={screenshot} alt="" loading="lazy" />
+    </a>
+  {/if}
+
+  <div class="body">
+    <h2>
+      <a href={bookmark.url} rel="noreferrer noopener" target="_blank">{title}</a>
+    </h2>
+
+    <p class="meta">
+      <span class="domain">{domainOf(bookmark.url)}</span>
+      <span aria-hidden="true">·</span>
+      <time datetime={bookmark.created_at} title={formatDateTime(bookmark.created_at)}>
+        {formatDate(bookmark.created_at)}
+      </time>
+    </p>
+
+    {#if description}
+      <p class="description">{description}</p>
+    {/if}
+
+    {#if tags.length > 0 && !editing}
+      <ul class="tags">
+        {#each tags as tag (tag)}
+          <li>
+            <button class="tag" onclick={() => onfilter(tag)} title="Show everything tagged {tag}">
+              {tag}
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+
+    {#if editing}
+      <div class="editor">
+        <label for="title-{bookmark.id}">Title</label>
+        <input id="title-{bookmark.id}" type="text" bind:value={draftTitle} />
+
+        <label for="notes-{bookmark.id}">Note</label>
+        <textarea id="notes-{bookmark.id}" bind:value={draftNotes}></textarea>
+
+        <label for="tags-{bookmark.id}">Tags, separated by commas</label>
+        <input id="tags-{bookmark.id}" type="text" bind:value={draftTags} autocomplete="off" />
+
+        <div class="actions">
+          <button class="primary" onclick={save} disabled={busy}>
+            {busy ? "Saving…" : "Save"}
+          </button>
+          <button class="quiet" onclick={() => (editing = false)} disabled={busy}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    {:else if notes}
+      <p class="notes">{notes}</p>
+    {/if}
+
+    {#if error}
+      <p class="error" role="alert">{error}</p>
+    {/if}
+
+    {#if editable && !editing}
+      <div class="actions">
+        {#if confirmingDelete}
+          <span class="confirm">Delete this bookmark?</span>
+          <button class="danger" onclick={remove} disabled={busy}>
+            {busy ? "Deleting…" : "Delete"}
+          </button>
+          <button class="quiet" onclick={() => (confirmingDelete = false)} disabled={busy}>
+            Keep
+          </button>
+        {:else}
+          <button class="quiet" onclick={startEditing}>Edit</button>
+          <button class="quiet danger" onclick={() => (confirmingDelete = true)}>
+            Delete
+          </button>
+        {/if}
+      </div>
+    {/if}
+  </div>
+</article>
+
+<style>
+  .card {
+    display: flex;
+    flex-direction: column;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+
+  .shot {
+    display: block;
+    aspect-ratio: 16 / 9;
+    background: var(--surface-sunken);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .shot img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: top center;
+    display: block;
+  }
+
+  .body {
+    padding: 0.9rem 1rem 1rem;
+    display: grid;
+    gap: 0.4rem;
+    align-content: start;
+  }
+
+  h2 {
+    margin: 0;
+    font-size: 1.02rem;
+    line-height: 1.35;
+  }
+
+  h2 a {
+    text-decoration: none;
+  }
+
+  h2 a:hover {
+    text-decoration: underline;
+  }
+
+  .meta {
+    margin: 0;
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    display: flex;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+  }
+
+  .domain {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .description {
+    margin: 0.1rem 0 0;
+    font-size: 0.9rem;
+    color: var(--text-muted);
+  }
+
+  .tags {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    margin: 0.15rem 0 0;
+    padding: 0;
+  }
+
+  .tag {
+    font-size: 0.76rem;
+    padding: 0.1rem 0.5rem;
+    border-radius: 999px;
+    background: var(--surface-sunken);
+    border-color: transparent;
+    color: var(--text-muted);
+    line-height: 1.5;
+  }
+
+  .tag:hover {
+    color: var(--text);
+    border-color: var(--text-muted);
+  }
+
+  .notes {
+    margin: 0.3rem 0 0;
+    padding: 0.55rem 0.7rem;
+    background: var(--surface-sunken);
+    border-radius: var(--radius);
+    font-size: 0.88rem;
+    white-space: pre-wrap;
+  }
+
+  .editor {
+    display: grid;
+    gap: 0.35rem;
+    margin-top: 0.4rem;
+  }
+
+  .editor label {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+  }
+
+  .actions {
+    display: flex;
+    gap: 0.4rem;
+    align-items: center;
+    flex-wrap: wrap;
+    margin-top: 0.4rem;
+  }
+
+  .confirm {
+    font-size: 0.85rem;
+    color: var(--text-muted);
+  }
+
+  .error {
+    margin: 0.2rem 0 0;
+    color: var(--danger);
+    font-size: 0.85rem;
+  }
+</style>

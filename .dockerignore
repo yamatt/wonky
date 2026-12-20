@@ -1,0 +1,19 @@
+.git
+.github
+.gitignore
+*.md
+!README.md
+
+# Built artefacts: the image builds its own.
+src/server/internal/web/dist
+src/ui/node_modules
+src/ui/.svelte-kit
+media
+*.db
+*.db-wal
+*.db-shm
+wonky
+
+.env
+.env.*
+fly.toml
