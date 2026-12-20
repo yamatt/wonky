@@ -10,6 +10,8 @@
   --accent: #8a5a2b;
   --accent-text: #ffffff;
   --danger: #a3301f;
+  --mark-bg: #f3d9a0;
+  --mark-text: #1d1b16;
   --radius: 10px;
   --shadow: 0 1px 2px rgb(29 27 22 / 6%), 0 4px 12px rgb(29 27 22 / 4%);
 
@@ -30,6 +32,10 @@
     --accent: #d9a05b;
     --accent-text: #1d1b16;
     --danger: #e4796a;
+    /* A deep warm brown rather than the browser's default yellow, which is
+       unreadable against dark text and glaring beside this palette. */
+    --mark-bg: #6a4a1d;
+    --mark-text: #f7f0e4;
     --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 4px 12px rgb(0 0 0 / 20%);
   }
 }

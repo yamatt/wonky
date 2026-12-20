@@ -69,7 +69,17 @@ func (s *Server) ListBookmarks(w http.ResponseWriter, r *http.Request, params Li
 		return
 	}
 
-	items, total, err := s.store.List(r.Context(), tag, limit, offset)
+	query := ""
+	if params.Q != nil {
+		query = strings.TrimSpace(*params.Q)
+	}
+
+	items, total, err := s.store.List(r.Context(), store.ListOptions{
+		Tag:    tag,
+		Query:  query,
+		Limit:  limit,
+		Offset: offset,
+	})
 	if err != nil {
 		s.internal(w, "listing bookmarks", err)
 		return
@@ -332,7 +342,7 @@ func (s *Server) Logout(w http.ResponseWriter, r *http.Request) {
 
 // GetFeed renders the public RSS feed.
 func (s *Server) GetFeed(w http.ResponseWriter, r *http.Request) {
-	items, _, err := s.store.List(r.Context(), "", feedLimit, 0)
+	items, _, err := s.store.List(r.Context(), store.ListOptions{Limit: feedLimit})
 	if err != nil {
 		s.internal(w, "building feed", err)
 		return

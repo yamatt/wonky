@@ -135,7 +135,7 @@ func TestListFiltersByTag(t *testing.T) {
 		}
 	}
 
-	items, total, err := st.List(ctx, "go", 10, 0)
+	items, total, err := st.List(ctx, store.ListOptions{Tag: "go", Limit: 10})
 	if err != nil {
 		t.Fatalf("listing by tag: %v", err)
 	}
@@ -143,13 +143,13 @@ func TestListFiltersByTag(t *testing.T) {
 		t.Errorf("total=%d items=%d, want 2 of each", total, len(items))
 	}
 
-	if _, total, err = st.List(ctx, "nonexistent", 10, 0); err != nil {
+	if _, total, err = st.List(ctx, store.ListOptions{Tag: "nonexistent", Limit: 10}); err != nil {
 		t.Fatalf("listing an unused tag: %v", err)
 	} else if total != 0 {
 		t.Errorf("total = %d for an unused tag, want 0", total)
 	}
 
-	if _, total, err = st.List(ctx, "", 10, 0); err != nil {
+	if _, total, err = st.List(ctx, store.ListOptions{Limit: 10}); err != nil {
 		t.Fatalf("listing everything: %v", err)
 	} else if total != 3 {
 		t.Errorf("total = %d with no filter, want all 3", total)

@@ -33,6 +33,29 @@ type Bookmark struct {
 	Tags      []string
 	Metadata  json.RawMessage
 	CreatedAt time.Time
+
+	// Snippet is an excerpt of whichever field a search matched, with the
+	// matching words wrapped in <mark> and everything else HTML-escaped. It is
+	// set only by a search, and is not stored.
+	Snippet string
+}
+
+// ListOptions narrows and pages a listing. The zero value lists everything
+// from the start.
+//
+// A struct rather than positional arguments because Tag and Query are both
+// strings: adjacent, same-typed parameters are transposable in a way the
+// compiler cannot catch.
+type ListOptions struct {
+	// Tag filters to bookmarks carrying it, already normalized.
+	Tag string
+	// Query is free text as a person typed it, not an FTS5 expression. Empty
+	// means no search, which keeps the listing in newest-first order.
+	Query string
+	Limit int
+	// Offset is the row to start at; combined with Query it pages results in
+	// relevance order.
+	Offset int
 }
 
 // Patch describes a change to an existing bookmark. A nil field is left alone.
@@ -134,6 +157,46 @@ CREATE TABLE IF NOT EXISTS bookmark_content (
     fetched_at  TEXT NOT NULL               -- ISO-8601 UTC timestamp
 );
 `,
+
+	// 4: the full-text index.
+	//
+	// A standalone FTS5 table rather than an external-content one: the text it
+	// indexes is assembled from three tables, and `content=` can only follow
+	// one. That duplicates the article bodies on disk, which buys the ability
+	// to call snippet() — an external-content table cannot produce one without
+	// the source row, and a contentless table cannot at all. Showing a person
+	// why a result matched is worth the bytes.
+	//
+	// Kept in step from Go rather than by trigger: assembling a row means
+	// reaching across bookmarks, bookmark_tags and bookmark_content, and six
+	// triggers doing that are harder to follow than one reindex call on each
+	// write path.
+	`
+CREATE VIRTUAL TABLE IF NOT EXISTS bookmark_search USING fts5 (
+    bookmark_id UNINDEXED,
+    url,
+    title,
+    description,
+    author,
+    notes,
+    tags,
+    content,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+
+INSERT INTO bookmark_search (bookmark_id, url, title, description, author, notes, tags, content)
+SELECT b.id,
+       b.url,
+       COALESCE(json_extract(b.metadata, '$.title'), ''),
+       COALESCE(json_extract(b.metadata, '$.description'), ''),
+       COALESCE(json_extract(b.metadata, '$.author'), ''),
+       b.notes,
+       COALESCE((SELECT group_concat(t.tag, ' ') FROM bookmark_tags t
+                  WHERE t.bookmark_id = b.id), ''),
+       COALESCE((SELECT c.text FROM bookmark_content c
+                  WHERE c.bookmark_id = b.id), '')
+  FROM bookmarks b;
+`,
 }
 
 // migrate brings the database up to the current schema version, running only
@@ -232,6 +295,9 @@ func (s *Store) Upsert(ctx context.Context, b Bookmark, merge func(existing json
 	if err := addTags(ctx, tx, b.ID, b.Tags); err != nil {
 		return Bookmark{}, false, err
 	}
+	if err := reindex(ctx, tx, b.ID); err != nil {
+		return Bookmark{}, false, err
+	}
 
 	stored, err := get(ctx, tx, b.ID)
 	if err != nil {
@@ -268,7 +334,15 @@ func get(ctx context.Context, q queryer, id string) (Bookmark, error) {
 
 // List returns a page of bookmarks, newest first, with the total number of
 // rows matching. An empty tag lists everything.
-func (s *Store) List(ctx context.Context, tag string, limit, offset int) ([]Bookmark, int64, error) {
+func (s *Store) List(ctx context.Context, opt ListOptions) ([]Bookmark, int64, error) {
+	// A query that reduces to nothing searchable — punctuation only — is not a
+	// search, and falls through to an ordinary listing rather than returning
+	// an empty page.
+	if expr := ftsQuery(opt.Query); expr != "" {
+		return s.search(ctx, expr, opt)
+	}
+
+	tag, limit, offset := opt.Tag, opt.Limit, opt.Offset
 	where, args := "", []any{}
 	if tag != "" {
 		where = ` WHERE EXISTS (
@@ -349,6 +423,10 @@ func (s *Store) Update(ctx context.Context, id string, p Patch) (Bookmark, error
 		}
 	}
 
+	if err := reindex(ctx, tx, id); err != nil {
+		return Bookmark{}, err
+	}
+
 	updated, err := get(ctx, tx, id)
 	if err != nil {
 		return Bookmark{}, err
@@ -370,18 +448,33 @@ func (s *Store) UpdateMetadata(ctx context.Context, id string, metadata json.Raw
 // rather than reported: enrichment runs in the background, so the row going
 // away underneath it is expected rather than exceptional.
 func (s *Store) SetContent(ctx context.Context, id, text string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("starting transaction: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+
 	// INSERT ... SELECT rather than VALUES: the select yields no row when the
 	// bookmark is gone, which skips the write instead of tripping the foreign
 	// key, and still takes the upsert branch when an extraction is replaced.
-	_, err := s.db.ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO bookmark_content (bookmark_id, text, fetched_at)
 		      SELECT id, ?, ? FROM bookmarks WHERE id = ?
 		 ON CONFLICT (bookmark_id) DO UPDATE SET
 		      text = excluded.text,
 		      fetched_at = excluded.fetched_at`,
-		text, time.Now().UTC().Format(time.RFC3339), id)
-	if err != nil {
+		stripSnippetMarkers(text), time.Now().UTC().Format(time.RFC3339), id,
+	); err != nil {
 		return fmt.Errorf("saving article text: %w", err)
+	}
+
+	// The article body is the bulk of what search looks at, so the index has
+	// to move with it.
+	if err := reindex(ctx, tx, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing article text: %w", err)
 	}
 	return nil
 }
@@ -413,12 +506,26 @@ func (s *Store) Content(ctx context.Context, id string) (string, error) {
 
 // Delete removes a bookmark. Its tags go with it, by foreign key.
 func (s *Store) Delete(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM bookmarks WHERE id = ?`, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("starting transaction: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM bookmarks WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("deleting bookmark: %w", err)
 	}
 	if n, err := res.RowsAffected(); err == nil && n == 0 {
 		return ErrNotFound
+	}
+	// Tags and article text go by foreign key; an FTS5 table takes none, so
+	// its row has to be removed by hand or the bookmark stays searchable.
+	if err := unindex(ctx, tx, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing deletion: %w", err)
 	}
 	return nil
 }
@@ -530,6 +637,28 @@ type queryer interface {
 }
 
 type scanner interface{ Scan(dest ...any) error }
+
+// scanWithSnippet reads a bookmark row that carries a trailing snippet column.
+func scanWithSnippet(row scanner, snippet *string) (Bookmark, error) {
+	var (
+		b         Bookmark
+		meta      string
+		createdAt string
+	)
+	if err := row.Scan(&b.ID, &b.URL, &meta, &b.Notes, &createdAt, snippet); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Bookmark{}, err
+		}
+		return Bookmark{}, fmt.Errorf("reading search result: %w", err)
+	}
+	b.Metadata = json.RawMessage(meta)
+	t, err := parseTime(createdAt)
+	if err != nil {
+		return Bookmark{}, fmt.Errorf("bookmark %s has an unreadable created_at %q: %w", b.ID, createdAt, err)
+	}
+	b.CreatedAt = t
+	return b, nil
+}
 
 func scan(row scanner) (Bookmark, error) {
 	var (

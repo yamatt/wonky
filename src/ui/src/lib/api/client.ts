@@ -55,13 +55,22 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await response.json()) as T;
 }
 
-export function listBookmarks(
-  limit: number,
-  offset: number,
-  tag?: string,
-): Promise<BookmarkPage> {
-  const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
-  if (tag) query.set("tag", tag);
+/** Options for a listing. `tag` and `q` combine, and both are optional. */
+export interface ListOptions {
+  limit: number;
+  offset: number;
+  tag?: string;
+  /** Free text. Anything may be typed; the server treats it as plain words. */
+  q?: string;
+}
+
+export function listBookmarks(opts: ListOptions): Promise<BookmarkPage> {
+  const query = new URLSearchParams({
+    limit: String(opts.limit),
+    offset: String(opts.offset),
+  });
+  if (opts.tag) query.set("tag", opts.tag);
+  if (opts.q) query.set("q", opts.q);
   return request<BookmarkPage>(`/api/bookmarks?${query}`);
 }
 

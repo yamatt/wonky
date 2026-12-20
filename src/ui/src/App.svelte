@@ -23,9 +23,41 @@
   let loadingMore = $state(false);
   let error = $state<string | null>(null);
   let tags = $state<TagCount[]>([]);
-  // The active tag filter lives in the URL, so a filtered view can be shared
-  // and the back button behaves.
+  // The active tag filter and search query live in the URL, so a filtered or
+  // searched view can be shared and the back button behaves.
   let activeTag = $state(new URLSearchParams(window.location.search).get("tag") ?? "");
+  let query = $state(new URLSearchParams(window.location.search).get("q") ?? "");
+
+  // Results are ordered by relevance while searching, by date otherwise.
+  const searching = $derived(query.trim() !== "");
+
+  /** The current filter state, as the API wants it. */
+  function listArgs(offset: number) {
+    return { limit: PAGE_SIZE, offset, tag: activeTag, q: query.trim() };
+  }
+
+  /** Reflect the filter state in the address bar. */
+  function syncURL(push: boolean) {
+    const url = new URL(window.location.href);
+    for (const [key, value] of [
+      ["tag", activeTag],
+      ["q", query.trim()],
+    ] as const) {
+      if (value) {
+        url.searchParams.set(key, value);
+      } else {
+        url.searchParams.delete(key);
+      }
+    }
+    if (url.href === window.location.href) return;
+    // Typing replaces rather than pushes, so the back button does not have to
+    // walk back through every keystroke.
+    if (push) {
+      history.pushState({ tag: activeTag, q: query }, "", url);
+    } else {
+      history.replaceState({ tag: activeTag, q: query }, "", url);
+    }
+  }
 
   // /auth/callback sends failures back here as a query parameter.
   const authError = new URLSearchParams(window.location.search).get("auth_error");
@@ -39,7 +71,7 @@
     try {
       const [me, page, tagList] = await Promise.all([
         getSession(),
-        listBookmarks(PAGE_SIZE, 0, activeTag),
+        listBookmarks(listArgs(0)),
         listTags(),
       ]);
       session = me;
@@ -57,23 +89,40 @@
   /** Switch the tag filter, keeping it in the URL. */
   async function filterBy(tag: string) {
     activeTag = activeTag === tag ? "" : tag;
-
-    const url = new URL(window.location.href);
-    if (activeTag) {
-      url.searchParams.set("tag", activeTag);
-    } else {
-      url.searchParams.delete("tag");
-    }
-    history.pushState({ tag: activeTag }, "", url);
-
+    syncURL(true);
     await reloadList();
+  }
+
+  // Searching happens as you type, so the request is held back briefly rather
+  // than fired on every keystroke. The server prefix-matches the last word,
+  // which is what makes a partial query useful.
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function onSearchInput() {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      syncURL(false);
+      reloadList();
+    }, 250);
+  }
+
+  /** Run the query immediately, for Enter and for the clear button. */
+  async function runSearch() {
+    clearTimeout(searchTimer);
+    syncURL(true);
+    await reloadList();
+  }
+
+  async function clearSearch() {
+    query = "";
+    await runSearch();
   }
 
   async function reloadList() {
     loading = true;
     error = null;
     try {
-      const page = await listBookmarks(PAGE_SIZE, 0, activeTag);
+      const page = await listBookmarks(listArgs(0));
       bookmarks = page.items;
       total = page.total;
       offset = page.items.length;
@@ -96,7 +145,7 @@
     if (loadingMore || !hasMore) return;
     loadingMore = true;
     try {
-      const page = await listBookmarks(PAGE_SIZE, offset, activeTag);
+      const page = await listBookmarks(listArgs(offset));
       bookmarks = [...bookmarks, ...page.items];
       total = page.total;
       offset += page.items.length;
@@ -123,7 +172,7 @@
 
   async function refresh(id: string) {
     try {
-      const page = await listBookmarks(PAGE_SIZE, 0, activeTag);
+      const page = await listBookmarks(listArgs(0));
       const fresh = page.items.find((b) => b.id === id);
       if (!fresh) return;
       const index = bookmarks.findIndex((b) => b.id === id);
@@ -158,7 +207,9 @@
 
   // Keep the view in step with the back and forward buttons.
   window.addEventListener("popstate", () => {
-    activeTag = new URLSearchParams(window.location.search).get("tag") ?? "";
+    const params = new URLSearchParams(window.location.search);
+    activeTag = params.get("tag") ?? "";
+    query = params.get("q") ?? "";
     reloadList();
   });
 
@@ -188,6 +239,30 @@
   {#if canEdit}
     <AddBookmark onsaved={onSaved} />
   {/if}
+
+  <search>
+    <form class="searchbar" role="search" onsubmit={(e) => { e.preventDefault(); runSearch(); }}>
+      <label class="visually-hidden" for="q">Search bookmarks</label>
+      <input
+        id="q"
+        type="search"
+        name="q"
+        placeholder="Search titles, notes and article text…"
+        autocomplete="off"
+        bind:value={query}
+        oninput={onSearchInput}
+      />
+      {#if searching}
+        <button type="button" class="quiet" onclick={clearSearch}>Clear</button>
+      {/if}
+    </form>
+    {#if searching && !loading}
+      <p class="resultcount" aria-live="polite">
+        {total}
+        {total === 1 ? "result" : "results"} for “{query.trim()}”, best match first
+      </p>
+    {/if}
+  </search>
 
   {#if tags.length > 0}
     <nav class="filters" aria-label="Filter by tag">
@@ -295,6 +370,37 @@
     padding: 1.25rem 1.25rem 4rem;
     display: grid;
     gap: 1.25rem;
+  }
+
+  search {
+    display: block;
+  }
+
+  .searchbar {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+  }
+
+  .searchbar input {
+    flex: 1;
+    min-width: 0;
+    font: inherit;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    background: var(--surface);
+    color: var(--text);
+  }
+
+  .searchbar input::placeholder {
+    color: var(--text-muted);
+  }
+
+  .resultcount {
+    margin: 0.5rem 0 0;
+    font-size: 0.84rem;
+    color: var(--text-muted);
   }
 
   .filters {

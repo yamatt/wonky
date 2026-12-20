@@ -105,7 +105,7 @@ func TestUpsertCreatesThenMerges(t *testing.T) {
 		t.Errorf("merged metadata = %v, want both fields kept", meta)
 	}
 
-	if _, total, err := st.List(ctx, "", 10, 0); err != nil {
+	if _, total, err := st.List(ctx, store.ListOptions{Limit: 10}); err != nil {
 		t.Fatalf("list: %v", err)
 	} else if total != 1 {
 		t.Errorf("total = %d after re-saving the same URL, want 1", total)
@@ -129,7 +129,7 @@ func TestListOrdersNewestFirst(t *testing.T) {
 		}
 	}
 
-	items, total, err := st.List(ctx, "", 2, 0)
+	items, total, err := st.List(ctx, store.ListOptions{Limit: 2})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestListOrdersNewestFirst(t *testing.T) {
 		t.Errorf("page = %s, %s; want newest first", items[0].URL, items[1].URL)
 	}
 
-	page2, _, err := st.List(ctx, "", 2, 2)
+	page2, _, err := st.List(ctx, store.ListOptions{Limit: 2, Offset: 2})
 	if err != nil {
 		t.Fatalf("list page 2: %v", err)
 	}

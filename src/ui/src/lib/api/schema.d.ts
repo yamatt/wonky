@@ -11,7 +11,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List bookmarks, newest first */
+        /**
+         * List bookmarks, newest first
+         * @description Newest first by default. Supplying `q` searches instead, and orders by
+         *     relevance rather than date; `q` and `tag` combine, narrowing to
+         *     bookmarks that both match the query and carry the tag.
+         */
         get: operations["listBookmarks"];
         put?: never;
         /**
@@ -289,9 +294,21 @@ export interface components {
             metadata: components["schemas"]["Metadata"];
             /**
              * Format: date-time
-             * @description ISO-8601 UTC.
+             * @description ISO-8601 UTC. When the bookmark was saved here, which is not the
+             *     page's own publication date — see `metadata.published` for that.
              */
             created_at: string;
+            /**
+             * @description An excerpt of whichever field the search matched, present only on
+             *     results from `GET /api/bookmarks?q=`.
+             *
+             *     Contains HTML: the matching words are wrapped in `<mark>` elements
+             *     and everything else is escaped, so it is safe to render as markup.
+             *     No other tag can appear, whatever the source page contained. Clients
+             *     that would rather not render HTML should strip the tags.
+             * @example …the classic reader-writer contention problem, which <mark>write-ahead</mark> <mark>logging</mark> turns into…
+             */
+            snippet?: string;
         };
         BookmarkCreate: {
             /** Format: uri */
@@ -379,6 +396,21 @@ export interface operations {
             query?: {
                 /** @description Only bookmarks carrying this tag. */
                 tag?: components["schemas"]["Tag"];
+                /**
+                 * @description Free-text search over the URL, title, description, author, notes,
+                 *     tags and the extracted article text.
+                 *
+                 *     Plain words, not a query language: every word is required, and the
+                 *     last is prefix-matched so results narrow as you type. Punctuation
+                 *     and the words `AND`, `OR` and `NOT` carry no special meaning and are
+                 *     searched for literally, so anything may safely be typed here. A
+                 *     query with no letters or digits in it is ignored, returning the
+                 *     ordinary newest-first listing.
+                 *
+                 *     Results carry a `snippet` showing where the match was found.
+                 * @example write-ahead logging
+                 */
+                q?: string;
                 limit?: number;
                 offset?: number;
             };

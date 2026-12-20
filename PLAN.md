@@ -17,17 +17,41 @@ A minimal, self-hosted, single-binary bookmark sharing service built in **Go** w
 
 ## Database Schema (SQLite)
 
-### Phase 1 Table
+### Current shape
+
+Schema changes run as numbered migrations tracked by SQLite's `user_version`.
+Three have shipped, so this is what a deployed instance actually holds:
 
 ```sql
+-- migration 1
 CREATE TABLE bookmarks (
     id         TEXT PRIMARY KEY,           -- First 12 chars of SHA-256(url)
     url        TEXT NOT NULL UNIQUE,       -- Prevents duplicate entries
-    metadata   TEXT NOT NULL DEFAULT '{}', -- JSON: title, description, screenshot_path
-                                           -- (notes moved to its own column in Phase 2)
-    created_at TEXT NOT NULL               -- ISO-8601 UTC timestamp
+    metadata   TEXT NOT NULL DEFAULT '{}', -- JSON: title, description, author,
+                                           -- published, screenshot_path
+    created_at TEXT NOT NULL,              -- ISO-8601 UTC: when it was bookmarked
+    notes      TEXT NOT NULL DEFAULT ''    -- migration 2: promoted out of the JSON
+);
+
+-- migration 2
+CREATE TABLE bookmark_tags (
+    bookmark_id TEXT NOT NULL REFERENCES bookmarks (id) ON DELETE CASCADE,
+    tag         TEXT NOT NULL,
+    PRIMARY KEY (bookmark_id, tag)
+);
+
+-- migration 3
+CREATE TABLE bookmark_content (
+    bookmark_id TEXT PRIMARY KEY REFERENCES bookmarks (id) ON DELETE CASCADE,
+    text        TEXT NOT NULL,              -- Extracted article body, plain text
+    fetched_at  TEXT NOT NULL               -- ISO-8601 UTC
 );
 ```
+
+Two dates, deliberately distinct: `created_at` is when the link was added here,
+`metadata.published` is when the linked page says it was published. The RSS
+feed's `pubDate` is `created_at`, because an item in this feed is "this was
+bookmarked".
 
 ### Phase 3 Tables (Federation)
 
@@ -91,7 +115,11 @@ left to Phase 2 as planned.
   * `DELETE /api/bookmarks/{id}`
   * `GET /feed.xml` (public RSS/Atom feed)
 * [x] Async background enrichment on `POST /api/bookmarks`:
-  * Fetch HTML `<title>` and `og:description` (with fallback to submitted metadata).
+  * Extract title, description, author, publication date and article text with
+    `go-trafilatura`, reading `<meta>`, OpenGraph and JSON-LD together. Went
+    beyond the `<title>` and `og:description` originally planned here; article
+    text lands in `bookmark_content` ready for search. Submitted metadata still
+    wins over anything extracted.
   * Pluggable external screenshot provider (e.g., Thum.io / ScreenshotOne / Firecrawl) via env var; save cached WebP/PNG to local disk and serve at `GET /media/{id}.webp`. (S3-compatible storage not built.)
 
 ### Frontend (`Svelte` + `Vite` + `TypeScript`)
@@ -109,7 +137,7 @@ left to Phase 2 as planned.
 
 **Goal:** Categorize bookmarks and filter/discover them quickly.
 
-**Status: tagging built, search still to do.** `notes` was also promoted out of
+**Status: built.** `notes` was also promoted out of
 the `metadata` JSON into its own column at the same time, on the principle that
 anything a person types should be queryable and anything fetched on their
 behalf can stay in the JSON. Schema changes now run as numbered migrations
@@ -123,9 +151,19 @@ of the JSON, so deployed instances upgrade without losing anything.
   * `GET /api/tags` (list tags with counts)
   * `PATCH /api/bookmarks/{id}` support for adding/removing tags. `PATCH` replaces the whole set; `POST` adds to it, so re-saving a link cannot wipe tags added by hand.
 * [x] Update Svelte SPA with tag chips on bookmark cards, a tag filter bar and inline tag editing. The filter lives in the URL, so a filtered view can be shared and the back button works.
-* [ ] `GET /tags/{tag}/feed.xml` (per-tag RSS feeds). Tags do appear as `<category>` elements in the main feed.
-* [ ] Update SQLite with an **FTS5** virtual table for instant full-text search across URL, title, description, notes, and tags (`GET /api/bookmarks?q=<query>`).
-* [ ] Add a search input to the SPA.
+* [~] `GET /tags/{tag}/feed.xml` (per-tag RSS feeds) — **not wanted**, dropped
+  from scope. Tags already appear as `<category>` elements in the main feed,
+  which is enough for a reader to filter on.
+* [x] Update SQLite with an **FTS5** virtual table for instant full-text search
+  across URL, title, description, author, notes, tags and the extracted article
+  text (`GET /api/bookmarks?q=<query>`). Author and article body were not
+  available when this was first written; indexing the body is what makes this
+  search the archive's contents rather than just its labels. Ranked by bm25
+  weighted per field, with a highlighted snippet on each result. Migration 4
+  backfills existing bookmarks.
+* [x] Add a search input to the SPA. Searches as you type, keeps `?q=` in the
+  URL so a search can be shared and the back button works, and highlights the
+  matched words in each card.
 
 ---
 

@@ -105,7 +105,16 @@
       </time>
     </p>
 
-    {#if description}
+    {#if bookmark.snippet}
+      <!--
+        Rendered as HTML so the <mark> elements highlight the match. Safe
+        because the server escapes the excerpt in full before inserting those
+        tags, so nothing else can survive as markup — see the `snippet` field
+        in openapi.yaml. Article text comes from arbitrary bookmarked pages, so
+        this guarantee is the only thing making {@html} acceptable here.
+      -->
+      <p class="snippet">{@html bookmark.snippet}</p>
+    {:else if description}
       <p class="description">{description}</p>
     {/if}
 
@@ -234,6 +243,22 @@
     margin: 0.1rem 0 0;
     font-size: 0.9rem;
     color: var(--text-muted);
+  }
+
+  .snippet {
+    margin: 0.1rem 0 0;
+    font-size: 0.9rem;
+    color: var(--text-muted);
+  }
+
+  /* :global, because the <mark> comes from the server's snippet rather than
+     from this component's markup, so Svelte's scoping would not reach it. */
+  .snippet :global(mark) {
+    background: var(--mark-bg);
+    color: var(--mark-text);
+    padding: 0 0.1em;
+    border-radius: 0.15em;
+    font-weight: 600;
   }
 
   .tags {

@@ -17,6 +17,7 @@ laid out to accommodate them.
 - Optionally capture a screenshot through an external provider.
 - Browse bookmarks as a card grid; edit the title, notes and tags, or delete.
 - Tag bookmarks and filter by tag, from the UI or the API.
+- Search everything, article text included, with the matching words highlighted.
 - Publish everything as an RSS feed at `/feed.xml`.
 - Sign in with Pocket ID, with the session kept in an `HttpOnly` cookie that
   the Firefox extension will be able to reuse.
@@ -39,7 +40,7 @@ from at `/api/openapi.yaml`.
 
 | Endpoint | | |
 | --- | --- | --- |
-| `GET /api/bookmarks` | list, newest first, paginated, `?tag=` to filter | public |
+| `GET /api/bookmarks` | list, newest first, paginated, `?tag=` to filter, `?q=` to search | public |
 | `POST /api/bookmarks` | save a URL | session |
 | `GET /api/bookmarks/{id}` | one bookmark | public |
 | `PATCH /api/bookmarks/{id}` | edit title, description, notes or tags | session |
@@ -81,6 +82,12 @@ CREATE TABLE bookmark_content (
     bookmark_id TEXT PRIMARY KEY REFERENCES bookmarks (id) ON DELETE CASCADE,
     text        TEXT NOT NULL,              -- Extracted article body, plain text
     fetched_at  TEXT NOT NULL               -- ISO-8601 UTC
+);
+
+CREATE VIRTUAL TABLE bookmark_search USING fts5 (   -- the full-text index
+    bookmark_id UNINDEXED, url, title, description,
+    author, notes, tags, content,
+    tokenize = 'unicode61 remove_diacritics 2'
 );
 ```
 
@@ -374,6 +381,57 @@ SCREENSHOT_PROVIDER_URL='https://api.screenshotone.com/take?access_key={key}&url
 Images are cached under `MEDIA_DIR` and served at `/media/{id}.webp`. The path
 is fixed by the contract; the response carries whatever content type the
 provider actually returned.
+
+## Search
+
+`GET /api/bookmarks?q=` searches the URL, title, description, author, notes,
+tags and the extracted article text, through an FTS5 index. `?q=` and `?tag=`
+combine. Results come back in relevance order rather than by date, and each
+carries a `snippet` showing where the match was found — searching article
+bodies is hard to trust without being shown what matched.
+
+**Anything may be typed in the box.** FTS5 has its own expression syntax, in
+which a stray quote, colon, asterisk, parenthesis or the words `AND`, `OR` and
+`NOT` are operators, so `C++ (or rust)` is a syntax error rather than a search.
+Every word is therefore wrapped as a quoted phrase, where FTS5 treats it as
+literal text. Words are required together and the last is prefix-matched, so
+results narrow as you type. A query with no letters or digits in it is ignored
+and you get the ordinary listing back.
+
+Ranking is bm25, weighted by field: a title counts for ten, notes for six, tags
+five, description four, author three, the URL two, and article text one. Article
+text is weighted lowest because there is so much of it that an incidental
+mention would otherwise outrank a page actually about the subject. Notes are
+weighted high because they are the one field you wrote yourself.
+
+### The snippet is HTML, and that is deliberate
+
+`snippet` arrives with the matching words wrapped in `<mark>` and **everything
+else escaped**, so it can be rendered as markup. That matters more than it
+sounds: article text comes from whatever page was bookmarked, so it is hostile
+input by default. FTS5 is asked to mark matches with control characters rather
+than tags; the excerpt is then escaped in full, and only afterwards are those
+two characters turned into `<mark>`. A page containing `<script>` therefore
+comes back as `&lt;script&gt;`, and one containing a literal `<mark>` cannot
+fake a highlight. Those control characters are also stripped from article text
+on its way into the index, so a page cannot smuggle one in.
+
+This is the only place the interface uses Svelte's `{@html}`, and that escaping
+is the whole reason it is safe to.
+
+### Keeping the index honest
+
+The index is a standalone FTS5 table, not an external-content one: it draws
+text from three tables and `content=` can only follow one. That duplicates
+article bodies on disk, which is what buys the ability to produce a snippet at
+all. It is kept in step from Go rather than by trigger — one `reindex` call
+inside the transaction of every write path, so the index commits or rolls back
+with the data it describes. Deleting a bookmark removes its row explicitly,
+since an FTS5 table takes no foreign key and would otherwise keep serving a
+bookmark that no longer exists.
+
+Migration 4 backfills every existing bookmark, so an instance upgrades into a
+populated index rather than one that only knows about things saved afterwards.
 
 ## Identity and permissions
 
