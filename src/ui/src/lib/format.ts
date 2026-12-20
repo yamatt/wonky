@@ -7,14 +7,16 @@ export function domainOf(raw: string): string {
   }
 }
 
-/** A short absolute date, e.g. "19 Dec 2026". */
+/** A short absolute date and time, e.g. "19 Dec 2026, 14:32". */
 export function formatDate(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleDateString(undefined, {
+  return date.toLocaleString(undefined, {
     year: "numeric",
     month: "short",
     day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
   });
 }
 
