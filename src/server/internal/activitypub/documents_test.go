@@ -471,3 +471,30 @@ func TestUnknownFederationPathsAnswerJSON(t *testing.T) {
 		}
 	}
 }
+
+// TestNoteRendersMarkdownInTheBody covers a note's trip into a timeline.
+// Mastodon and the rest render HTML and keep a subset of it, so a note
+// federates as rendered Markdown rather than as its source.
+func TestNoteRendersMarkdownInTheBody(t *testing.T) {
+	inst := newInstance(t)
+
+	note := inst.svc.Note(store.Bookmark{
+		ID:        "ffffffffffff",
+		URL:       "https://example.com/paper",
+		Notes:     "**Essential**, see [the appendix](https://example.com/appendix).",
+		CreatedAt: time.Now().UTC(),
+		Metadata:  json.RawMessage(`{"title":"A paper"}`),
+	}, true)
+
+	for _, want := range []string{
+		"<strong>Essential</strong>",
+		`<a href="https://example.com/appendix"`,
+	} {
+		if !strings.Contains(note.Content, want) {
+			t.Errorf("content = %q, want it to contain %s", note.Content, want)
+		}
+	}
+	if strings.Contains(note.Content, "**") {
+		t.Errorf("the Markdown source federated unrendered: %q", note.Content)
+	}
+}

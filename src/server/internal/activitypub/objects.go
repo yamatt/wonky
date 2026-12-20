@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yamatt/wonky/src/server/internal/markdown"
 	"github.com/yamatt/wonky/src/server/internal/store"
 )
 
@@ -125,7 +126,10 @@ func (s *Service) Note(b store.Bookmark, standalone bool) Note {
 // Everything interpolated here came from somewhere else — a page's own title,
 // whatever the person typed — so every part of it is escaped. Remote servers
 // sanitize what they render, but they are not the only consumers, and a
-// federated post is not the place to rely on somebody else's filter.
+// federated post is not the place to rely on somebody else's filter. The one
+// part not escaped here is the note, which arrives as HTML from the markdown
+// package: it escapes the text it renders and emits no element a reader should
+// not be handed.
 func (s *Service) content(b store.Bookmark, meta map[string]string) string {
 	var sb strings.Builder
 
@@ -146,12 +150,12 @@ func (s *Service) content(b store.Bookmark, meta map[string]string) string {
 		sb.WriteString("</p>")
 	}
 	// Notes are the person's own commentary, so they are worth distinguishing
-	// from the page's description rather than running the two together.
-	if notes := strings.TrimSpace(b.Notes); notes != "" {
-		sb.WriteString("<p>")
-		sb.WriteString(strings.ReplaceAll(html.EscapeString(notes), "\n", "<br />"))
-		sb.WriteString("</p>")
-	}
+	// from the page's description rather than running the two together. They
+	// are written in Markdown; a timeline shows HTML, so this is the rendered
+	// form. Mastodon and the rest keep a subset of it — a heading or a table
+	// will be flattened at the far end — which is a reason to expect less of a
+	// note there, not a reason to federate the asterisks instead.
+	sb.WriteString(markdown.Render(b.Notes))
 
 	if len(b.Tags) > 0 {
 		sb.WriteString("<p>")

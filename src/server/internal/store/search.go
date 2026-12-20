@@ -2,9 +2,13 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode"
+
+	"github.com/yamatt/wonky/src/server/internal/markdown"
 )
 
 // searchColumns is the column list the index is written with, kept beside the
@@ -32,11 +36,30 @@ const (
 // reindex rebuilds a bookmark's row in the full-text index. It is called from
 // inside the transaction of every write path, so the index commits or rolls
 // back with the data it describes.
+//
+// Notes are the one column not taken straight from the table. They are stored
+// as the Markdown that was typed, and what belongs in the index is the text of
+// the note: indexing the source would let a stray asterisk count as a word,
+// would file a bookmark under the hostname of every link in its note, and
+// would have snippet() quote the markup back at the person searching.
 func reindex(ctx context.Context, q queryer, id string) error {
 	if _, err := q.ExecContext(ctx,
 		`DELETE FROM bookmark_search WHERE bookmark_id = ?`, id); err != nil {
 		return fmt.Errorf("clearing search index: %w", err)
 	}
+
+	var notes string
+	err := q.QueryRowContext(ctx, `SELECT notes FROM bookmarks WHERE id = ?`, id).Scan(&notes)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Nothing to index. A caller inside a transaction that has just
+		// written the row never lands here; one reindexing something already
+		// deleted has had the row removed above, which is the whole job.
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading notes for the search index: %w", err)
+	}
+
 	if _, err := q.ExecContext(ctx,
 		`INSERT INTO bookmark_search (`+searchColumns+`)
 		 SELECT b.id,
@@ -44,13 +67,13 @@ func reindex(ctx context.Context, q queryer, id string) error {
 		        COALESCE(json_extract(b.metadata, '$.title'), ''),
 		        COALESCE(json_extract(b.metadata, '$.description'), ''),
 		        COALESCE(json_extract(b.metadata, '$.author'), ''),
-		        b.notes,
+		        ?,
 		        COALESCE((SELECT group_concat(t.tag, ' ') FROM bookmark_tags t
 		                   WHERE t.bookmark_id = b.id), ''),
 		        COALESCE((SELECT c.text FROM bookmark_content c
 		                   WHERE c.bookmark_id = b.id), '')
 		   FROM bookmarks b
-		  WHERE b.id = ?`, id); err != nil {
+		  WHERE b.id = ?`, markdown.Plain(notes), id); err != nil {
 		return fmt.Errorf("writing search index: %w", err)
 	}
 	return nil

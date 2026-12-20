@@ -7,7 +7,10 @@ tool github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen
 require (
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/getkin/kin-openapi v0.154.0
+	github.com/go-fed/httpsig v1.1.0
+	github.com/markusmobius/go-trafilatura/v2 v2.2.6
 	github.com/oapi-codegen/runtime v1.10.0
+	github.com/yuin/goldmark v1.8.8
 	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.38.0
 	modernc.org/sqlite v1.64.0
@@ -18,7 +21,6 @@ require (
 	github.com/apapsch/go-jsonmerge/v2 v2.0.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/forPelevin/gomoji v1.3.0 // indirect
-	github.com/go-fed/httpsig v1.1.0 // indirect
 	github.com/go-jose/go-jose/v4 v4.1.8 // indirect
 	github.com/go-openapi/jsonpointer v1.0.2 // indirect
 	github.com/go-shiori/dom v0.0.0-20230515143342-73569d674e1c // indirect
@@ -29,7 +31,6 @@ require (
 	github.com/markusmobius/go-dateutil/v2 v2.9.1 // indirect
 	github.com/markusmobius/go-htmldate v1.10.1 // indirect
 	github.com/markusmobius/go-py3langid v0.4.0 // indirect
-	github.com/markusmobius/go-trafilatura/v2 v2.2.6 // indirect
 	github.com/mattn/go-colorable v0.1.15 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect

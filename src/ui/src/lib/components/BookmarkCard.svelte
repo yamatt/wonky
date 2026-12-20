@@ -6,6 +6,7 @@
     type Bookmark,
   } from "../api/client";
   import { domainOf, formatDate, formatDateTime } from "../format";
+  import { renderNotes } from "../markdown";
   import { formatTags, parseTags } from "../tags";
 
   interface Props {
@@ -37,6 +38,10 @@
   // is the article's first words rather than a summary anyone wrote.
   const excerpt = $derived(bookmark.metadata.excerpt?.trim() ?? "");
   const notes = $derived(bookmark.notes?.trim() ?? "");
+  // Notes are stored and sent as Markdown; this is where they become HTML.
+  // Safe to inject: renderNotes drops raw HTML, allows only the elements it
+  // produces itself, and refuses a link a browser should not be handed.
+  const notesHTML = $derived(renderNotes(notes));
   const tags = $derived(bookmark.tags ?? []);
   const screenshot = $derived(bookmark.metadata.screenshot_path ?? "");
   const favicon = $derived(bookmark.metadata.favicon_path ?? "");
@@ -156,7 +161,9 @@
         <label for="title-{bookmark.id}">Title</label>
         <input id="title-{bookmark.id}" type="text" bind:value={draftTitle} />
 
-        <label for="notes-{bookmark.id}">Note</label>
+        <label for="notes-{bookmark.id}">
+          Note <span class="hint">Markdown</span>
+        </label>
         <textarea id="notes-{bookmark.id}" bind:value={draftNotes}></textarea>
 
         <label for="tags-{bookmark.id}">Tags, separated by commas</label>
@@ -171,8 +178,8 @@
           </button>
         </div>
       </div>
-    {:else if notes}
-      <p class="notes">{notes}</p>
+    {:else if notesHTML}
+      <div class="notes">{@html notesHTML}</div>
     {/if}
 
     {#if error}
@@ -334,7 +341,125 @@
     background: var(--surface-sunken);
     border-radius: var(--radius);
     font-size: 0.88rem;
-    white-space: pre-wrap;
+    /* A card is a flex column, where an item refuses to shrink below the
+       widest thing in it. A note can hold a code block or a table that is
+       wider than the card, and without this it pushes the note out past the
+       card's padding and gets clipped instead of scrolling. */
+    min-width: 0;
+  }
+
+  /* Rendered Markdown, so these elements arrive through {@html} and carry no
+     scoping attribute of their own: styling them means reaching past Svelte's
+     scoping with :global, inside .notes so the reach stops at a note.
+
+     A note is commentary on somebody else's page, a paragraph or two in a
+     card, so the styling keeps it that size: headings barely larger than the
+     text, tight margins, nothing that competes with the bookmark's own
+     title. */
+  .notes :global(:first-child) {
+    margin-top: 0;
+  }
+
+  .notes :global(:last-child) {
+    margin-bottom: 0;
+  }
+
+  .notes :global(p),
+  .notes :global(ul),
+  .notes :global(ol),
+  .notes :global(blockquote),
+  .notes :global(pre),
+  .notes :global(table) {
+    margin: 0.5rem 0;
+  }
+
+  .notes :global(h1),
+  .notes :global(h2),
+  .notes :global(h3),
+  .notes :global(h4),
+  .notes :global(h5),
+  .notes :global(h6) {
+    margin: 0.6rem 0 0.3rem;
+    font-size: 0.95rem;
+    line-height: 1.3;
+  }
+
+  .notes :global(ul),
+  .notes :global(ol) {
+    padding-left: 1.2rem;
+  }
+
+  .notes :global(li) {
+    margin: 0.15rem 0;
+  }
+
+  .notes :global(li input[type="checkbox"]) {
+    margin-right: 0.3rem;
+  }
+
+  .notes :global(blockquote) {
+    padding-left: 0.6rem;
+    border-left: 2px solid var(--border);
+    color: var(--text-muted);
+  }
+
+  .notes :global(code) {
+    padding: 0.05rem 0.25rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font-size: 0.85em;
+  }
+
+  .notes :global(pre) {
+    padding: 0.5rem 0.6rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow-x: auto;
+  }
+
+  /* One border around the block is enough; the code inside it drops its own. */
+  .notes :global(pre code) {
+    padding: 0;
+    background: none;
+    border: none;
+  }
+
+  .notes :global(hr) {
+    margin: 0.6rem 0;
+    border: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .notes :global(table) {
+    border-collapse: collapse;
+    display: block;
+    overflow-x: auto;
+  }
+
+  .notes :global(th),
+  .notes :global(td) {
+    padding: 0.2rem 0.45rem;
+    border: 1px solid var(--border);
+    text-align: left;
+  }
+
+  /* A link in a note is the person's own, so unlike a tag chip it reads as a
+     link. Long URLs in a narrow card break rather than widen it. */
+  .notes :global(a) {
+    color: var(--accent);
+    overflow-wrap: anywhere;
+  }
+
+  /* Markdown is written, not demanded: the hint names the format for anyone
+     who wants it and stays out of the way of anyone who does not. */
+  .hint {
+    padding: 0.05rem 0.3rem;
+    background: var(--surface-sunken);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font-size: 0.7rem;
   }
 
   .editor {

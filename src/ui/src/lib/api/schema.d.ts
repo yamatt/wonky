@@ -397,7 +397,24 @@ export interface components {
             id: components["schemas"]["BookmarkId"];
             /** Format: uri */
             url: string;
-            /** @description Whatever the person saving it wrote. Empty when unset. */
+            /**
+             * @description Whatever the person saving it wrote, in Markdown. Empty when unset.
+             *
+             *     CommonMark with the GitHub extensions — tables, task lists,
+             *     strikethrough, and bare URLs becoming links — and a single newline
+             *     is a line break, matching the box it is typed into rather than
+             *     Markdown's own rule. Raw HTML in it is not rendered.
+             *
+             *     Returned as the source, never as HTML: this field is the record of
+             *     what was typed, and a client renders it. Consumers that cannot are
+             *     served the rendered form elsewhere — `/feed.xml` carries it as HTML
+             *     in each item's `description`, and a federated post carries it in
+             *     the note's `content` — so rendering is only a client's job where
+             *     there is a client. Nothing that renders this should trust it blind:
+             *     treat it as Markdown written by whoever can log in to this
+             *     instance, drop raw HTML, and allow a link only to `http`, `https`,
+             *     `mailto` or this instance itself.
+             */
             notes: string;
             /** @description Normalized, de-duplicated and sorted. */
             tags: components["schemas"]["Tag"][];
@@ -445,6 +462,7 @@ export interface components {
             url: string;
             title?: string;
             description?: string;
+            /** @description Markdown, as described on `Bookmark.notes`. */
             notes?: string;
             tags?: components["schemas"]["Tag"][];
         };
@@ -455,6 +473,10 @@ export interface components {
         BookmarkUpdate: {
             title?: string;
             description?: string;
+            /**
+             * @description Markdown, as described on `Bookmark.notes`. Stored as it was sent;
+             *     an empty string clears the note.
+             */
             notes?: string;
             tags?: components["schemas"]["Tag"][];
         };
@@ -528,7 +550,10 @@ export interface operations {
                 tag?: components["schemas"]["Tag"];
                 /**
                  * @description Free-text search over the URL, title, description, author, notes,
-                 *     tags and the extracted article text.
+                 *     tags and the extracted article text. A note is searched as the text
+                 *     it renders to rather than as its Markdown source, so neither the
+                 *     markup nor the target of a link in it is matched or quoted back in
+                 *     a `snippet`.
                  *
                  *     Plain words, not a query language: every word is required, and the
                  *     last is prefix-matched so results narrow as you type. Punctuation

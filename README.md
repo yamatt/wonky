@@ -17,6 +17,8 @@ it.
 - Show each site's favicon, downloaded once per host and cached on disk.
 - Optionally capture a screenshot through an external provider.
 - Browse bookmarks as a card grid; edit the title, notes and tags, or delete.
+- Write notes in Markdown, rendered in the card, in the feed and in the posts
+  other servers receive.
 - Tag bookmarks and filter by tag, from the UI or the API.
 - Search everything, article text included, with the matching words highlighted.
 - Publish everything as an RSS feed at `/feed.xml`, and as an ActivityPub
@@ -473,6 +475,52 @@ Images are cached under `MEDIA_DIR` and served at `/media/{id}.webp`. The path
 is fixed by the contract; the response carries whatever content type the
 provider actually returned.
 
+## Notes are Markdown
+
+A note is the one piece of a bookmark you write yourself, so it is the one
+piece worth formatting: a list of what the page covers, a link to the related
+thing, a quote worth keeping. Notes are CommonMark with the GitHub extensions
+— tables, task lists, strikethrough, bare URLs becoming links — and a single
+newline is a line break, because a note is typed into a textarea where return
+means a new line.
+
+**The API carries the source, never the HTML.** `notes` is what was typed, so
+an editor round-trips it unchanged, and nothing has to guess whether a string
+field is markup. Rendering happens at the edges instead, and there are two of
+them:
+
+| Where | What renders it |
+| --- | --- |
+| The card in the interface | [src/ui/src/lib/markdown.ts](src/ui/src/lib/markdown.ts), marked and DOMPurify |
+| `/feed.xml` and ActivityPub `content` | [src/server/internal/markdown](src/server/internal/markdown/markdown.go), goldmark |
+
+A feed reader and a Mastodon timeline have no client to render for them, so
+the server has to; the interface is already holding the source, and rendering
+it in the browser keeps a round-trip out of an edit. The cost is a renderer in
+each language, and **two renderers must be made to agree** — they are
+configured deliberately alike, each commented pointing at the other, and the
+rules they share are these:
+
+- Raw HTML in the source is escaped and shown as text, neither rendered nor
+  dropped: somebody writing about `<details>` should see the word, not a gap.
+- Images render as links. The Content-Security-Policy below allows images from
+  this origin only — the same reason favicons are cached here rather than
+  hotlinked — so a remote `<img>` in a note would be a broken picture that
+  told its host who was reading.
+- A link may point at `http`, `https`, `mailto` or somewhere on this instance.
+  Anything else keeps its text and loses its link.
+
+That last rule has a trap in it worth writing down. Markdown resolves HTML
+entity references in a link destination, so `[x](java&#115;cript:alert(1))`
+only *becomes* `javascript:` on the way out of the renderer. A scheme check
+made before that resolution sees a scheme-less relative URL, waves it through,
+and hands the browser a script. Both renderers escape first and inspect the
+result, and both have a test for that exact string.
+
+Notes are written by whoever can log in, which is not a reason to trust them:
+they are read by everyone else, here and in timelines on servers that are not
+ours.
+
 ## Search
 
 `GET /api/bookmarks?q=` searches the URL, title, description, author, notes,
@@ -494,6 +542,12 @@ five, description four, author three, the URL two, and article text one. Article
 text is weighted lowest because there is so much of it that an incidental
 mention would otherwise outrank a page actually about the subject. Notes are
 weighted high because they are the one field you wrote yourself.
+
+A note is indexed as the text it renders to, not as its Markdown source. The
+source would put `**` in the index, where a stray asterisk could count as a
+word, would file a bookmark under the hostname of every link in its note, and
+would have `snippet()` quote the markup back at you. The reindex that runs
+inside every write transaction renders the note down to its words first.
 
 ### The snippet carries no markup
 
@@ -757,6 +811,7 @@ src/server/internal/auth/      Pocket ID OIDC flow, session cookie, requireAuth
 src/server/internal/config/    environment configuration
 src/server/internal/enrich/    background metadata, article text and screenshot fetching
 src/server/internal/feed/      RSS rendering
+src/server/internal/markdown/  note Markdown, rendered for the feed and the fediverse
 src/server/internal/safehttp/  the outbound-request guard both of those share
 src/server/internal/store/     SQLite schema and queries
 src/server/internal/web/       //go:embed of the built interface

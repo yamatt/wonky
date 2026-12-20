@@ -4,10 +4,12 @@ package feed
 import (
 	"encoding/json"
 	"encoding/xml"
+	"html"
 	"io"
 	"strings"
 	"time"
 
+	"github.com/yamatt/wonky/src/server/internal/markdown"
 	"github.com/yamatt/wonky/src/server/internal/store"
 )
 
@@ -98,27 +100,37 @@ func WriteRSS(w io.Writer, bookmarks []store.Bookmark, opts Options) error {
 			title = b.URL
 		}
 
+		// An item's description is HTML, as nearly every feed in existence
+		// treats it: escaped on the way into the XML, and unescaped and
+		// rendered by the reader. That is what lets a note's Markdown arrive
+		// as formatting rather than as asterisks.
+		//
 		// The page's own description, or failing that the opening of its
 		// article. Unlike an ActivityPub note there is no length to work
 		// around here — feed readers show long descriptions happily — so the
-		// whole excerpt goes in rather than a trimmed one.
-		description := strings.TrimSpace(meta["description"])
-		if description == "" {
-			description = strings.TrimSpace(meta["excerpt"])
+		// whole excerpt goes in rather than a trimmed one. It is somebody
+		// else's text rather than Markdown anyone wrote here, so it is escaped
+		// into a paragraph rather than parsed.
+		var description strings.Builder
+		summary := strings.TrimSpace(meta["description"])
+		if summary == "" {
+			summary = strings.TrimSpace(meta["excerpt"])
 		}
-		if notes := strings.TrimSpace(b.Notes); notes != "" {
-			if description != "" {
-				description += "\n\n"
-			}
-			description += notes
+		if summary != "" {
+			description.WriteString("<p>")
+			description.WriteString(html.EscapeString(summary))
+			description.WriteString("</p>")
 		}
+		// Notes are the person's own commentary, written in Markdown and
+		// rendered here by the same package that renders them for federation.
+		description.WriteString(markdown.Render(b.Notes))
 
 		item := rssItem{
 			Title:       title,
 			Link:        b.URL,
 			GUID:        guid{Value: base + "/b/" + b.ID, IsPermaLink: false},
 			PubDate:     b.CreatedAt.UTC().Format(time.RFC1123Z),
-			Description: description,
+			Description: description.String(),
 			Categories:  b.Tags,
 		}
 		if shot := strings.TrimSpace(meta["screenshot_path"]); shot != "" {

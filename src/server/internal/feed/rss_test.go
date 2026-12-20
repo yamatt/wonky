@@ -183,3 +183,48 @@ func TestWriteRSSFallsBackToExcerpt(t *testing.T) {
 		t.Error("the excerpt displaced a description the author had written")
 	}
 }
+
+// TestWriteRSSRendersNoteMarkdown covers the note's trip into a feed reader.
+// An item's description is HTML by convention, so Markdown belongs there
+// rendered: a reader showing `**this**` with the asterisks would be the bug.
+func TestWriteRSSRendersNoteMarkdown(t *testing.T) {
+	var out strings.Builder
+	err := feed.WriteRSS(&out, []store.Bookmark{{
+		ID:        "abcdef012345",
+		URL:       "https://example.com/a",
+		Metadata:  json.RawMessage(`{"description":"Alpha & Omega"}`),
+		Notes:     "**Essential**, see [the appendix](https://example.com/appendix).",
+		CreatedAt: time.Date(2026, 3, 4, 9, 30, 0, 0, time.UTC),
+	}}, feed.Options{Title: "My Bookmarks", BaseURL: "https://wonky.example", Version: "1.2.3"})
+	if err != nil {
+		t.Fatalf("writing feed: %v", err)
+	}
+
+	var parsed struct {
+		Channel struct {
+			Items []struct {
+				Description string `xml:"description"`
+			} `xml:"item"`
+		} `xml:"channel"`
+	}
+	if err := xml.Unmarshal([]byte(out.String()), &parsed); err != nil {
+		t.Fatalf("feed does not parse: %v", err)
+	}
+	// What the reader gets after XML unescaping: the HTML it will render.
+	description := parsed.Channel.Items[0].Description
+
+	for _, want := range []string{
+		"<strong>Essential</strong>",
+		`<a href="https://example.com/appendix"`,
+		// The page's own description is not Markdown and is not parsed as it;
+		// its ampersand survives as an ampersand.
+		"<p>Alpha &amp; Omega</p>",
+	} {
+		if !strings.Contains(description, want) {
+			t.Errorf("description = %q, want it to contain %s", description, want)
+		}
+	}
+	if strings.Contains(description, "**") {
+		t.Errorf("the Markdown source reached the feed: %q", description)
+	}
+}

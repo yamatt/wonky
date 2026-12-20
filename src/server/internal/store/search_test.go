@@ -448,3 +448,49 @@ func TestSnippetResistsSanitizerBypasses(t *testing.T) {
 		})
 	}
 }
+
+// TestSearchIndexesTheNotesTextNotItsMarkdown covers what a note contributes
+// to the index now that notes are Markdown. The words a reader sees are the
+// words that match, the markup around them is not matched or quoted back, and
+// a link's target does not file the bookmark under its hostname.
+func TestSearchIndexesTheNotesTextNotItsMarkdown(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	url := "https://example.com/noted"
+	id := store.IDForURL(url)
+	if _, _, err := st.Upsert(ctx, store.Bookmark{
+		ID: id, URL: url,
+		Metadata:  json.RawMessage(`{"title":"Untitled"}`),
+		Notes:     "**Essential** reading on [vacuuming](https://sqlite-vacuum.example/guide).",
+		CreatedAt: time.Now().UTC(),
+	}, keepExisting); err != nil {
+		t.Fatalf("saving: %v", err)
+	}
+
+	// A word inside emphasis is still the word.
+	items, _, err := st.List(ctx, store.ListOptions{Query: "essential", Limit: 10})
+	if err != nil {
+		t.Fatalf("searching: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("found %d bookmarks, want the one whose note says it", len(items))
+	}
+
+	// And the snippet quotes the note, not the asterisks around it.
+	excerpt := snippetText(items[0].Snippet)
+	if strings.Contains(excerpt, "**") || strings.Contains(excerpt, "](") {
+		t.Errorf("the snippet quotes Markdown back at the reader: %q", excerpt)
+	}
+	if !strings.Contains(excerpt, "reading") {
+		t.Errorf("snippet = %q, want the words around the match", excerpt)
+	}
+
+	// The link's text is indexed; where it points is not. Somebody searching
+	// for a host is looking for bookmarks of it, not mentions in a footnote.
+	if items, _, _ := st.List(ctx, store.ListOptions{Query: "vacuuming", Limit: 10}); len(items) != 1 {
+		t.Error("a link's own text is not searchable")
+	}
+	if items, _, _ := st.List(ctx, store.ListOptions{Query: "sqlite-vacuum", Limit: 10}); len(items) != 0 {
+		t.Errorf("a link target inside a note matched: %v", ids(items))
+	}
+}

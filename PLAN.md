@@ -141,6 +141,10 @@ left to Phase 2 as planned.
 * [x] Consume generated TypeScript types/client from `openapi.yaml`.
 * [x] Build bookmark feed view (card grid/list with screenshot thumbnail, title, domain, description, date).
 * [x] Build bookmark management UI (quick-add URL form, edit notes, delete).
+* [x] Render notes as Markdown in the card. The API still carries the source;
+  the server renders it as well, for the RSS feed and for federated posts,
+  which have no client to render for them. See "Notes are Markdown" in the
+  README for why there are two renderers and what keeps them in step.
 * [x] Add link to `/feed.xml` in the header and `<link rel="alternate" type="application/rss+xml">`.
 
 ---
