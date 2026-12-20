@@ -103,8 +103,9 @@ than typed, so by that rule it belongs in `metadata` — but the metadata
 document is read back on every row of every listing, and an article body is two
 orders of magnitude larger than the fields beside it. Kept in
 `bookmark_content`, a listing never pays for it, and Phase 2 can build an FTS5
-index over it without moving anything. It is not currently exposed through the
-API.
+index over it without moving anything. It is not exposed through the API: the
+only thing that reads it is search, which runs server-side, so article bodies
+never cross the wire.
 
 Tags are normalized on the way in — lower-cased, trimmed, spaces turned into
 hyphens — so `Read Later`, `read later` and `read-later` are one tag. The same
@@ -406,27 +407,62 @@ text is weighted lowest because there is so much of it that an incidental
 mention would otherwise outrank a page actually about the subject. Notes are
 weighted high because they are the one field you wrote yourself.
 
-### The snippet is HTML, and that is deliberate
+### The snippet carries no markup
 
-`snippet` arrives with the matching words wrapped in `<mark>` and **everything
-else escaped**, so it can be rendered as markup. That matters more than it
-sounds: article text comes from whatever page was bookmarked, so it is hostile
-input by default. FTS5 is asked to mark matches with control characters rather
-than tags; the excerpt is then escaped in full, and only afterwards are those
-two characters turned into `<mark>`. A page containing `<script>` therefore
-comes back as `&lt;script&gt;`, and one containing a literal `<mark>` cannot
-fake a highlight. Those control characters are also stripped from article text
-on its way into the index, so a page cannot smuggle one in.
+`snippet` is a list of plain-text runs, each flagged as part of the match or
+not. Concatenating them gives the excerpt; the client decides how to show the
+matching ones. The interface wraps them in `<mark>`.
 
-This is the only place the interface uses Svelte's `{@html}`, and that escaping
-is the whole reason it is safe to.
+It would have been easier to return `…<mark>write-ahead</mark> logging…` as a
+string, and that is what this did at first. It was the wrong call. The excerpt
+is built from the text of whatever page was bookmarked, so returning markup
+puts an escaping obligation on every consumer, and any consumer that forgets
+has an injection bug. Worse, the obligation is invisible: a string field gives
+no hint that it must be treated differently from `title` or `notes`.
+
+Runs of plain text have no such obligation. There is nothing to sanitize,
+because nothing is ever markup:
+
+```json
+"snippet": [
+  { "text": "…the classic reader-writer contention problem, which " },
+  { "text": "write-ahead", "match": true },
+  { "text": " " },
+  { "text": "logging", "match": true },
+  { "text": " turns into…" }
+]
+```
+
+A page containing `<script>` comes back with those characters in `text`, where
+they are data like any other. The interface renders every run with ordinary
+templating, which escapes as a matter of course — there is no `{@html}`
+anywhere in the codebase.
+
+**This is why no sanitizer is needed.** A sanitizer — Python's `bleach`, or
+`bluemonday` in Go — takes untrusted HTML and filters it to a safe subset. That
+is a hard problem: it must parse hostile markup and decide what is safe, which
+is why mutation-XSS payloads using SVG and MathML namespace confusion keep
+defeating sanitizers, and part of why `bleach` was deprecated in 2023. The
+right move is not to do it better but to never be in that position, which is
+what passing plain text achieves. `search_test.go` runs the classic sanitizer
+bypasses through this path and asserts that none of them can influence a run —
+not because they are recognised, but because nothing is ever parsed as HTML.
+
+A sanitizer would only become the right tool if article *HTML* were kept and
+rendered — a reader view, say, where paragraphs and links matter. Trafilatura
+can emit that as well as plain text. If that is ever built, `bluemonday` is the
+Go equivalent to reach for, applied to that HTML alone.
 
 ### Keeping the index honest
 
-The index is a standalone FTS5 table, not an external-content one: it draws
-text from three tables and `content=` can only follow one. That duplicates
-article bodies on disk, which is what buys the ability to produce a snippet at
-all. It is kept in step from Go rather than by trigger — one `reindex` call
+The index is a standalone FTS5 table rather than an external-content one. It
+draws text from three tables and `content=` can only name one, so the
+external-content form would need a view to point at. That works — a view over
+the three tables, with the index rebuilt from it — and is several times
+smaller, because a standalone table keeps its own copy of every article body in
+its `_content` shadow table. The copy is the trade accepted here: the index
+never depends on a view staying in step with it, and the disk it sits on grows
+on demand. It is kept in step from Go rather than by trigger — one `reindex` call
 inside the transaction of every write path, so the index commits or rolls back
 with the data it describes. Deleting a bookmark removes its row explicitly,
 since an FTS5 table takes no foreign key and would otherwise keep serving a

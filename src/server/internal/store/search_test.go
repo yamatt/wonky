@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,26 @@ func save(t *testing.T, st *store.Store, url, metadata string, tags []string, ar
 		}
 	}
 	return id
+}
+
+// snippetText concatenates a snippet's runs, which is the excerpt.
+func snippetText(runs []store.SnippetRun) string {
+	var b strings.Builder
+	for _, r := range runs {
+		b.WriteString(r.Text)
+	}
+	return b.String()
+}
+
+// matched returns just the text of the runs marked as matching.
+func matched(runs []store.SnippetRun) []string {
+	var out []string
+	for _, r := range runs {
+		if r.Match {
+			out = append(out, r.Text)
+		}
+	}
+	return out
 }
 
 func ids(items []store.Bookmark) []string {
@@ -62,26 +83,26 @@ func TestSearchFindsArticleText(t *testing.T) {
 	if items[0].ID != want {
 		t.Errorf("found %s, want %s", items[0].ID, want)
 	}
-	if !strings.Contains(items[0].Snippet, "<mark>") {
-		t.Errorf("snippet has no highlight: %q", items[0].Snippet)
+	hits := matched(items[0].Snippet)
+	if len(hits) == 0 {
+		t.Errorf("snippet marks nothing as matching: %q", snippetText(items[0].Snippet))
 	}
-	if !strings.Contains(strings.ToLower(items[0].Snippet), "write-ahead") {
-		t.Errorf("snippet does not show the match: %q", items[0].Snippet)
+	if !strings.Contains(strings.ToLower(snippetText(items[0].Snippet)), "write-ahead") {
+		t.Errorf("snippet does not show the match: %q", snippetText(items[0].Snippet))
 	}
 }
 
-// TestSearchSnippetEscapesHostileArticleText is the security case. Article text
-// comes from whatever page was bookmarked, and the snippet is documented as
-// renderable HTML, so a script tag in someone else's article must not survive
-// as markup.
-func TestSearchSnippetEscapesHostileArticleText(t *testing.T) {
+// TestSearchSnippetCarriesNoMarkup is the security case, and the guarantee is
+// now structural rather than a matter of escaping: the store returns plain
+// text, so markup in a bookmarked page comes back as the literal characters
+// that were on the page and is never interpreted.
+func TestSearchSnippetCarriesNoMarkup(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
 
-	// Everything hostile sits next to the matched word, so it all falls inside
-	// the snippet's excerpt window rather than being cut off by the ellipsis.
+	const payload = `<script>alert("xss")</script> <img src=x onerror=alert(1)> <mark>fake</mark>`
 	save(t, st, "https://evil.example/post", `{"title":"Harmless Title"}`, nil,
-		`Notes on bookmarking <script>alert("xss")</script> <img src=x onerror=alert(1)> <mark>fake</mark> done.`)
+		"Notes on bookmarking "+payload+" done.")
 
 	items, _, err := st.List(ctx, store.ListOptions{Query: "bookmarking", Limit: 10})
 	if err != nil {
@@ -90,19 +111,22 @@ func TestSearchSnippetEscapesHostileArticleText(t *testing.T) {
 	if len(items) != 1 {
 		t.Fatalf("got %d results, want 1", len(items))
 	}
-	snip := items[0].Snippet
 
-	// The guarantee is structural, not a blocklist of scary substrings: text
-	// like `onerror=` is inert once its angle brackets are escaped. What must
-	// hold is that no `<` survives except the highlight markers, so nothing in
-	// the snippet can open a tag.
-	stripped := strings.ReplaceAll(strings.ReplaceAll(snip, "<mark>", ""), "</mark>", "")
-	if strings.ContainsAny(stripped, "<>") {
-		t.Errorf("a tag other than <mark> survived: %s", snip)
+	// The text is passed through verbatim — not escaped, not stripped. Escaping
+	// belongs to whatever renders it, and the API contract says so.
+	text := snippetText(items[0].Snippet)
+	if !strings.Contains(text, "<script>") {
+		t.Errorf("the excerpt was altered; it should be the page's own text: %q", text)
 	}
-	for _, want := range []string{"&lt;script", "&lt;img", "&lt;mark&gt;fake"} {
-		if !strings.Contains(snip, want) {
-			t.Errorf("expected %q to be escaped in: %s", want, snip)
+	if strings.Contains(text, "&lt;") {
+		t.Errorf("the store escaped the text, which is the renderer's job: %q", text)
+	}
+
+	// What matters: no run is anything but data, and the only emphasis is on
+	// what actually matched. A page cannot make its own text a highlight.
+	for _, r := range items[0].Snippet {
+		if r.Match && !strings.Contains(strings.ToLower(r.Text), "bookmarking") {
+			t.Errorf("a run was marked as matching that did not match: %q", r.Text)
 		}
 	}
 }
@@ -123,8 +147,10 @@ func TestSearchFakeHighlightMarkersAreStripped(t *testing.T) {
 	if len(items) != 1 {
 		t.Fatalf("got %d results, want 1", len(items))
 	}
-	if strings.Contains(items[0].Snippet, "<mark>injected</mark>") {
-		t.Errorf("a page faked its own highlight: %s", items[0].Snippet)
+	for _, r := range items[0].Snippet {
+		if r.Match && strings.Contains(r.Text, "injected") {
+			t.Errorf("a page faked its own highlight: %+v", items[0].Snippet)
+		}
 	}
 }
 
@@ -367,5 +393,58 @@ func TestSearchBackfillsExistingBookmarks(t *testing.T) {
 	}
 	if total != 1 || len(items) != 1 {
 		t.Errorf("got %d of %d, want exactly one row in the index", len(items), total)
+	}
+}
+
+// TestSnippetResistsSanitizerBypasses uses payloads known to defeat HTML
+// *sanitizers* — mutation XSS through SVG and MathML namespace confusion,
+// tags that re-form after one filtering pass, and so on.
+//
+// None of them are a threat here, and the reason is worth keeping in a test:
+// nothing in this path ever parses, filters or emits HTML. The store returns
+// the page's own characters as data, and the only consumer renders them with
+// templating that escapes. There is no parse-and-filter step for a payload to
+// confuse, so none of these has to be recognised in order to be harmless.
+func TestSnippetResistsSanitizerBypasses(t *testing.T) {
+	payloads := map[string]string{
+		"svg namespace confusion": `<svg><style><!--</style><img src=x onerror=alert(1)>`,
+		"mathml mglyph":           `<math><mtext><table><mglyph><style><!--</style><img src=x onerror=alert(1)>`,
+		"noscript attribute":      `<noscript><p title="</noscript><img src=x onerror=alert(1)>">`,
+		"nested reforming tags":   `<<script>script>alert(1)<</script>/script>`,
+		"form mutation":           `<form><math><mtext></form><form><mglyph><style></math><img src onerror=alert(1)>`,
+		"entity double decode":    `&lt;script&gt;alert(1)&lt;/script&gt;`,
+		"attribute breakout":      `" onmouseover="alert(1)" x="`,
+		"javascript url":          `<a href="javascript:alert(1)">click</a>`,
+		"null byte":               "<scr\x00ipt>alert(1)</scr\x00ipt>",
+		"unclosed comment":        `<!--<img src=x onerror=alert(1)>`,
+	}
+
+	ctx := context.Background()
+	for name, payload := range payloads {
+		t.Run(name, func(t *testing.T) {
+			st := newStore(t)
+			save(t, st, "https://evil.example/"+url.PathEscape(name), `{"title":"Harmless"}`, nil,
+				"Notes on bookmarking "+payload+" done.")
+
+			items, _, err := st.List(ctx, store.ListOptions{Query: "bookmarking", Limit: 10})
+			if err != nil {
+				t.Fatalf("searching: %v", err)
+			}
+			if len(items) != 1 {
+				t.Fatalf("got %d results, want 1", len(items))
+			}
+
+			// Every run is data. The payload may appear in the text — it is
+			// what the page said — but only the query's own words may be
+			// marked, so nothing a page contains can change how it is rendered.
+			for _, r := range items[0].Snippet {
+				if r.Match && !strings.Contains(strings.ToLower(r.Text), "bookmarking") {
+					t.Errorf("payload influenced the runs.\n  payload: %s\n  run: %+v", payload, r)
+				}
+			}
+			if len(matched(items[0].Snippet)) == 0 {
+				t.Errorf("the highlight was lost for payload %s", payload)
+			}
+		})
 	}
 }

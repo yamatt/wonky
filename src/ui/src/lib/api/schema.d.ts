@@ -296,6 +296,19 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** @description One stretch of a search excerpt, as plain text. */
+        SnippetRun: {
+            /**
+             * @description Plain text exactly as it appeared on the page. Never markup, and
+             *     never escaped — escape it as the output format requires.
+             */
+            text: string;
+            /**
+             * @description Whether this run is part of what the query matched.
+             * @default false
+             */
+            match: boolean;
+        };
         /**
          * @description Lower-case, trimmed, with spaces turned into hyphens. The server
          *     normalizes whatever it is given, so "Read Later" and "read-later" are
@@ -353,13 +366,33 @@ export interface components {
              * @description An excerpt of whichever field the search matched, present only on
              *     results from `GET /api/bookmarks?q=`.
              *
-             *     Contains HTML: the matching words are wrapped in `<mark>` elements
-             *     and everything else is escaped, so it is safe to render as markup.
-             *     No other tag can appear, whatever the source page contained. Clients
-             *     that would rather not render HTML should strip the tags.
-             * @example …the classic reader-writer contention problem, which <mark>write-ahead</mark> <mark>logging</mark> turns into…
+             *     Plain text in order, split into runs that are either part of the
+             *     match or not; concatenating every `text` gives the excerpt. It
+             *     carries no markup, deliberately — the excerpt comes from whatever
+             *     page was bookmarked, and returning HTML would put an escaping
+             *     obligation on every client. Render the runs with ordinary
+             *     templating and emphasise the ones where `match` is true.
+             * @example [
+             *       {
+             *         "text": "…the classic reader-writer contention problem, which "
+             *       },
+             *       {
+             *         "text": "write-ahead",
+             *         "match": true
+             *       },
+             *       {
+             *         "text": " "
+             *       },
+             *       {
+             *         "text": "logging",
+             *         "match": true
+             *       },
+             *       {
+             *         "text": " turns into…"
+             *       }
+             *     ]
              */
-            snippet?: string;
+            snippet?: components["schemas"]["SnippetRun"][];
         };
         BookmarkCreate: {
             /** Format: uri */

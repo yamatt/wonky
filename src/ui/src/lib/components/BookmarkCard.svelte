@@ -105,15 +105,16 @@
       </time>
     </p>
 
-    {#if bookmark.snippet}
+    {#if bookmark.snippet?.length}
       <!--
-        Rendered as HTML so the <mark> elements highlight the match. Safe
-        because the server escapes the excerpt in full before inserting those
-        tags, so nothing else can survive as markup — see the `snippet` field
-        in openapi.yaml. Article text comes from arbitrary bookmarked pages, so
-        this guarantee is the only thing making {@html} acceptable here.
+        The server sends plain-text runs rather than markup, so the <mark>
+        elements are built here and every run is escaped by ordinary
+        templating. Nothing from a bookmarked page is ever interpreted as HTML.
       -->
-      <p class="snippet">{@html bookmark.snippet}</p>
+      <p class="snippet">
+        {#each bookmark.snippet as run}{#if run.match}<mark>{run.text}</mark
+          >{:else}{run.text}{/if}{/each}
+      </p>
     {:else if description}
       <p class="description">{description}</p>
     {/if}
@@ -251,9 +252,7 @@
     color: var(--text-muted);
   }
 
-  /* :global, because the <mark> comes from the server's snippet rather than
-     from this component's markup, so Svelte's scoping would not reach it. */
-  .snippet :global(mark) {
+  .snippet mark {
     background: var(--mark-bg);
     color: var(--mark-text);
     padding: 0 0.1em;

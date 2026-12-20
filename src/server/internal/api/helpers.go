@@ -30,8 +30,17 @@ func toAPI(b store.Bookmark) (Bookmark, error) {
 		CreatedAt: b.CreatedAt,
 	}
 	// Only a search sets this, so it stays absent from every other response.
-	if b.Snippet != "" {
-		out.Snippet = &b.Snippet
+	if len(b.Snippet) > 0 {
+		runs := make([]SnippetRun, 0, len(b.Snippet))
+		for _, r := range b.Snippet {
+			run := SnippetRun{Text: r.Text}
+			if r.Match {
+				match := true
+				run.Match = &match
+			}
+			runs = append(runs, run)
+		}
+		out.Snippet = &runs
 	}
 	if len(b.Metadata) == 0 {
 		return out, nil

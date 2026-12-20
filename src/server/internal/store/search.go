@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"html"
 	"strings"
 	"unicode"
 )
@@ -105,21 +104,45 @@ func ftsQuery(raw string) string {
 	return strings.Join(terms, " AND ")
 }
 
-// renderSnippet turns FTS5's marked-up excerpt into HTML that is safe to
-// render.
+// splitSnippet turns FTS5's marked excerpt into alternating runs of plain
+// text, saying for each whether it is part of the match.
 //
-// The text came from an arbitrary bookmarked page, so it is escaped in full
-// first; only then are the control-character markers replaced with <mark>.
-// The result therefore contains exactly those tags and nothing else, however
-// much markup the original article held.
-func renderSnippet(raw string) string {
+// No markup is produced here, and none is stored. The database layer has no
+// business emitting HTML: doing so would put an escaping obligation on every
+// consumer, and anything that forgot would have an injection bug, since the
+// text came from whatever page was bookmarked. Runs of plain text can be
+// rendered by ordinary templating, which escapes as a matter of course.
+func splitSnippet(raw string) []SnippetRun {
 	if raw == "" {
-		return ""
+		return nil
 	}
-	escaped := html.EscapeString(raw)
-	escaped = strings.ReplaceAll(escaped, snippetOpen, "<mark>")
-	escaped = strings.ReplaceAll(escaped, snippetClose, "</mark>")
-	return strings.TrimSpace(escaped)
+
+	var (
+		runs  []SnippetRun
+		buf   strings.Builder
+		match bool
+	)
+	flush := func() {
+		if buf.Len() > 0 {
+			runs = append(runs, SnippetRun{Text: buf.String(), Match: match})
+			buf.Reset()
+		}
+	}
+
+	for _, r := range raw {
+		switch string(r) {
+		case snippetOpen:
+			flush()
+			match = true
+		case snippetClose:
+			flush()
+			match = false
+		default:
+			buf.WriteRune(r)
+		}
+	}
+	flush()
+	return runs
 }
 
 // stripSnippetMarkers removes the control characters used as snippet markers
@@ -174,7 +197,7 @@ func (s *Store) search(ctx context.Context, expr string, opt ListOptions) ([]Boo
 		if err != nil {
 			return nil, 0, err
 		}
-		b.Snippet = renderSnippet(raw)
+		b.Snippet = splitSnippet(raw)
 		items = append(items, b)
 	}
 	if err := rows.Err(); err != nil {

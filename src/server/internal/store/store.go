@@ -34,10 +34,18 @@ type Bookmark struct {
 	Metadata  json.RawMessage
 	CreatedAt time.Time
 
-	// Snippet is an excerpt of whichever field a search matched, with the
-	// matching words wrapped in <mark> and everything else HTML-escaped. It is
-	// set only by a search, and is not stored.
-	Snippet string
+	// Snippet is an excerpt of whichever field a search matched, split into
+	// runs of plain text that are either part of the match or not. It carries
+	// no markup: how a match is shown is the caller's business. Set only by a
+	// search, and never stored.
+	Snippet []SnippetRun
+}
+
+// SnippetRun is one stretch of a search excerpt. Text is plain text exactly as
+// it appeared on the page, with no escaping applied and no markup added.
+type SnippetRun struct {
+	Text  string
+	Match bool
 }
 
 // ListOptions narrows and pages a listing. The zero value lists everything
