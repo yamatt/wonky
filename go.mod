@@ -8,7 +8,6 @@ require (
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/getkin/kin-openapi v0.154.0
 	github.com/oapi-codegen/runtime v1.10.0
-	golang.org/x/crypto/x509roots/fallback v0.0.0-20261216131220-24b868333c62
 	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.38.0
 	modernc.org/sqlite v1.64.0

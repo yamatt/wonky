@@ -134,12 +134,13 @@ docker run -p 8080:8080 -v wonky-data:/data \
   -e BASE_URL=http://localhost:8080 wonky
 ```
 
-The release image is `scratch` holding one statically linked binary and
-nothing else — no shell, no package manager, no certificate bundle. Outbound
-TLS works because the binary embeds Mozilla's root certificates through
-`golang.org/x/crypto/x509roots/fallback`, which is used only when the host
-supplies no roots of its own. That bundle is a build-time snapshot, so it stays
-current through dependency updates like any other package.
+The release image is `scratch` holding one statically linked binary and a CA
+certificate bundle — no shell, no package manager, nothing else. The bundle is
+there because Go reads TLS roots from the filesystem at runtime: on an empty
+image the cert pool comes up empty and every outbound HTTPS call fails, OIDC
+discovery included, so nobody could sign in. It is copied from the `golang`
+build stage, so the roots stay current through base image updates rather than
+needing a bump of their own.
 
 ## Setting up Pocket ID
 

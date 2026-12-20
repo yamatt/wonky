@@ -39,12 +39,15 @@ RUN CGO_ENABLED=0 GOFLAGS=-trimpath go build \
       -o /out/wonky ./src/server
 
 
-# 3. Ship it: one static binary and nothing else at all.
+# 3. Ship it: one static binary, and the CA roots it needs to talk out.
 #
-#    The binary carries its own TLS roots (see the x509roots/fallback import in
-#    main.go), so no certificate bundle is needed here. Everything else a
-#    container requires -- resolv.conf, hosts, the /data mount -- is supplied
-#    by the runtime.
+#    Go reads TLS roots from the filesystem at runtime, and scratch has no
+#    filesystem to speak of, so without the bundle below the cert pool comes
+#    up empty and every outbound HTTPS call fails -- OIDC discovery included,
+#    which would mean nobody can sign in. Taking the roots from the build
+#    stage keeps them fresh: they track the golang base image, which
+#    Dependabot does update. Everything else a container requires --
+#    resolv.conf, hosts, the /data mount -- is supplied by the runtime.
 #
 #    It runs as root because scratch has no user database, and because Fly.io
 #    mounts volumes owned by root: a non-root process could not create the
@@ -52,6 +55,7 @@ RUN CGO_ENABLED=0 GOFLAGS=-trimpath go build \
 FROM scratch
 
 COPY --from=build /out/wonky /usr/local/bin/wonky
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 
 ENV LISTEN_ADDR=:8080 \
     DB_PATH=/data/wonky.db \

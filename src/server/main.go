@@ -15,13 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	// Embeds Mozilla's root certificates, used only when the host supplies
-	// none. That is what lets the release image be an empty scratch layer:
-	// without roots, OIDC discovery and every page fetch would fail. The
-	// bundle is a build-time snapshot, so it is kept current by dependency
-	// updates like any other package.
-	_ "golang.org/x/crypto/x509roots/fallback"
-
 	"github.com/yamatt/wonky/src/server/internal/api"
 	"github.com/yamatt/wonky/src/server/internal/auth"
 	"github.com/yamatt/wonky/src/server/internal/config"
