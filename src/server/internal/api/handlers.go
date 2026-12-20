@@ -10,6 +10,7 @@ import (
 	"time"
 
 	wonky "github.com/yamatt/wonky"
+	"github.com/yamatt/wonky/src/server/internal/activitypub"
 	"github.com/yamatt/wonky/src/server/internal/auth"
 	"github.com/yamatt/wonky/src/server/internal/config"
 	"github.com/yamatt/wonky/src/server/internal/enrich"
@@ -30,14 +31,17 @@ type Server struct {
 	store    *store.Store
 	auth     *auth.Authenticator
 	enricher *enrich.Enricher
-	log      *slog.Logger
+	// fediverse may be nil, which is how the tests run without a keypair; every
+	// use of it goes through the federate helpers below.
+	fediverse *activitypub.Service
+	log       *slog.Logger
 }
 
 var _ ServerInterface = (*Server)(nil)
 
 // NewServer wires the handlers to their dependencies.
-func NewServer(cfg *config.Config, st *store.Store, a *auth.Authenticator, e *enrich.Enricher, log *slog.Logger) *Server {
-	return &Server{cfg: cfg, store: st, auth: a, enricher: e, log: log}
+func NewServer(cfg *config.Config, st *store.Store, a *auth.Authenticator, e *enrich.Enricher, ap *activitypub.Service, log *slog.Logger) *Server {
+	return &Server{cfg: cfg, store: st, auth: a, enricher: e, fediverse: ap, log: log}
 }
 
 // ListBookmarks returns a page of bookmarks, newest first.
@@ -152,8 +156,10 @@ func (s *Server) CreateBookmark(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Return immediately; the title, description and screenshot arrive later.
-	s.enricher.Enqueue(saved.ID)
+	// Return immediately; the title, description and screenshot arrive later,
+	// and so does the broadcast to followers — a federated post is worth
+	// sending only once there is something in it besides the URL.
+	s.enricher.Enqueue(saved.ID, created)
 
 	converted, err := toAPI(saved)
 	if err != nil {
@@ -248,6 +254,13 @@ func (s *Server) UpdateBookmark(w http.ResponseWriter, r *http.Request, id Bookm
 		return
 	}
 
+	// Followers were sent this bookmark as it was; tell them what changed,
+	// rather than leaving their copy showing a title or a note that has since
+	// been corrected.
+	if s.fediverse != nil {
+		s.fediverse.AnnounceUpdate(r.Context(), updated)
+	}
+
 	converted, err := toAPI(updated)
 	if err != nil {
 		s.internal(w, "reading bookmark metadata", err)
@@ -267,6 +280,12 @@ func (s *Server) DeleteBookmark(w http.ResponseWriter, r *http.Request, id Bookm
 		s.internal(w, "deleting bookmark", err)
 		return
 	}
+
+	// Retracting matters more than announcing: a bookmark removed here should
+	// not go on being shown by every server that received it.
+	if s.fediverse != nil {
+		s.fediverse.AnnounceDelete(r.Context(), id)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -282,6 +301,24 @@ func (s *Server) ListTags(w http.ResponseWriter, r *http.Request) {
 	for _, t := range tags {
 		out.Items = append(out.Items, TagCount{Tag: t.Tag, Count: t.Count})
 	}
+	s.writeJSON(w, http.StatusOK, out)
+}
+
+// GetFederation reports the instance's fediverse identity, so the interface
+// can show the handle to follow and how many already do.
+func (s *Server) GetFederation(w http.ResponseWriter, r *http.Request) {
+	out := Federation{
+		Handle: s.cfg.APHandle(),
+		Actor:  s.cfg.APActorID(),
+	}
+	// A count is not worth failing the request over: an instance that cannot
+	// read it can still tell somebody what to follow.
+	if n, err := s.store.CountFollowers(r.Context()); err != nil {
+		s.log.Error("could not count followers", "error", err)
+	} else {
+		out.Followers = n
+	}
+	w.Header().Set("Cache-Control", "public, max-age=60")
 	s.writeJSON(w, http.StatusOK, out)
 }
 

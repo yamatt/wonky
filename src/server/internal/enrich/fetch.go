@@ -8,10 +8,8 @@ package enrich
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -270,57 +268,4 @@ func truncate(s string, max int) string {
 		cut = cut[:len(cut)-1]
 	}
 	return strings.TrimSpace(cut) + "\u2026"
-}
-
-// guardedDialer refuses connections to private, loopback and link-local
-// addresses, so a bookmark URL cannot be used to probe the network the
-// instance runs on. The check sits on the dialer rather than on the hostname
-// so DNS results are covered too.
-func guardedDialer(allowPrivate bool, timeout time.Duration) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	d := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if !allowPrivate {
-			host, _, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			if ip := net.ParseIP(host); ip != nil && !isPublic(ip) {
-				return nil, fmt.Errorf("refusing to connect to non-public address %s", ip)
-			}
-		}
-		return d.DialContext(ctx, network, addr)
-	}
-}
-
-func isPublic(ip net.IP) bool {
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() ||
-		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() {
-		return false
-	}
-	// Carrier-grade NAT and IPv4-mapped ranges that IsPrivate does not cover.
-	if v4 := ip.To4(); v4 != nil {
-		switch {
-		case v4[0] == 100 && v4[1]&0xc0 == 64: // 100.64.0.0/10
-			return false
-		case v4[0] == 192 && v4[1] == 0 && v4[2] == 0: // 192.0.0.0/24
-			return false
-		}
-	}
-	return true
-}
-
-// checkURL rejects anything that is not an absolute http(s) URL.
-func checkURL(raw string) error {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return err
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("unsupported scheme %q", u.Scheme)
-	}
-	if u.Host == "" {
-		return errors.New("missing host")
-	}
-	return nil
 }

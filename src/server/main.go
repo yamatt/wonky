@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/yamatt/wonky/src/server/internal/activitypub"
 	"github.com/yamatt/wonky/src/server/internal/api"
 	"github.com/yamatt/wonky/src/server/internal/auth"
 	"github.com/yamatt/wonky/src/server/internal/config"
@@ -28,6 +29,11 @@ var version = "dev"
 
 // enrichWorkers is how many background metadata fetches may run at once.
 const enrichWorkers = 2
+
+// deliveryWorkers is how many federation POSTs may be in flight at once. More
+// than enrichment because each one is a short request to a different server,
+// and a single slow inbox should not hold up the rest of a broadcast.
+const deliveryWorkers = 4
 
 func main() {
 	if err := run(); err != nil {
@@ -70,7 +76,19 @@ func run() error {
 		return err
 	}
 	authenticator := auth.New(cfg, keys, log)
+
+	// Federation is set up before enrichment, which hands it each newly
+	// enriched bookmark to broadcast. Generating the actor keypair on a first
+	// boot takes a moment, and happens here rather than on the first request.
+	fediverse, err := activitypub.New(ctx, cfg, st, log)
+	if err != nil {
+		return err
+	}
+	fediverse.Start(ctx, deliveryWorkers)
+	defer fediverse.Stop()
+
 	enricher := enrich.New(cfg, st, log)
+	enricher.Announce(fediverse)
 	enricher.Start(ctx, enrichWorkers)
 	defer enricher.Stop()
 
@@ -81,14 +99,14 @@ func run() error {
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           api.NewServer(cfg, st, authenticator, enricher, log).Router(spa),
+		Handler:           api.NewServer(cfg, st, authenticator, enricher, fediverse, log).Router(spa),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
 
-	announce(log, cfg, keys)
+	announce(log, cfg, keys, fediverse)
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -114,7 +132,7 @@ func run() error {
 }
 
 // announce logs the things an operator most often gets wrong.
-func announce(log *slog.Logger, cfg *config.Config, keys *auth.SigningKeys) {
+func announce(log *slog.Logger, cfg *config.Config, keys *auth.SigningKeys, fediverse *activitypub.Service) {
 	if !cfg.AuthEnabled() {
 		log.Warn("OIDC is not configured, so this instance is read-only; " +
 			"set OIDC_ISSUER_URL and OIDC_CLIENT_ID to be able to add bookmarks")
@@ -126,6 +144,13 @@ func announce(log *slog.Logger, cfg *config.Config, keys *auth.SigningKeys) {
 	}
 	if !cfg.ScreenshotsEnabled() {
 		log.Info("no screenshot provider configured; bookmarks will have no thumbnails")
+	}
+	log.Info("federating",
+		"handle", fediverse.Handle(),
+		"actor", cfg.APActorID())
+	if cfg.BaseURL == "http://localhost:8080" {
+		log.Warn("BASE_URL is the local default, so the fediverse handle " +
+			fediverse.Handle() + " is not resolvable; set BASE_URL to federate")
 	}
 	log.Info("signing sessions",
 		"key_id", keys.ActiveID(),

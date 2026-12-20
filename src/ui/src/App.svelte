@@ -1,6 +1,7 @@
 <script lang="ts">
   import AddBookmark from "./lib/components/AddBookmark.svelte";
   import BookmarkCard from "./lib/components/BookmarkCard.svelte";
+  import FollowFooter from "./lib/components/FollowFooter.svelte";
   import {
     getSession,
     listBookmarks,
@@ -317,6 +318,8 @@
     {/if}
   {/if}
 </main>
+
+<FollowFooter />
 
 <style>
   header {

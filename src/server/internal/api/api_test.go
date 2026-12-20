@@ -14,6 +14,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/yamatt/wonky/src/server/internal/activitypub"
 	"github.com/yamatt/wonky/src/server/internal/api"
 	"github.com/yamatt/wonky/src/server/internal/auth"
 	"github.com/yamatt/wonky/src/server/internal/config"
@@ -62,12 +63,20 @@ func newHarness(t *testing.T) *harness {
 	// test reaches out to the network.
 	enricher := enrich.New(cfg, st, log)
 
+	// Federation, with its delivery workers deliberately not started: a
+	// broadcast then fills the queue and goes nowhere, so no test reaches the
+	// network, and the read endpoints are still exercised for real.
+	fediverse, err := activitypub.New(t.Context(), cfg, st, log)
+	if err != nil {
+		t.Fatalf("setting up federation: %v", err)
+	}
+
 	spa := fstest.MapFS{
 		"index.html":    &fstest.MapFile{Data: []byte("<!doctype html><title>spa</title>")},
 		"assets/app.js": &fstest.MapFile{Data: []byte("console.log(1)")},
 	}
 
-	srv := httptest.NewServer(api.NewServer(cfg, st, authenticator, enricher, log).Router(spa))
+	srv := httptest.NewServer(api.NewServer(cfg, st, authenticator, enricher, fediverse, log).Router(spa))
 	t.Cleanup(srv.Close)
 
 	return &harness{
@@ -146,7 +155,10 @@ func TestWritesRequireASession(t *testing.T) {
 func TestReadsArePublic(t *testing.T) {
 	h := newHarness(t)
 
-	for _, path := range []string{"/api/bookmarks", "/api/me", "/health", "/feed.xml", "/api/openapi.yaml"} {
+	for _, path := range []string{
+		"/api/bookmarks", "/api/me", "/health", "/feed.xml",
+		"/api/openapi.yaml", "/api/federation",
+	} {
 		resp := h.do(t, http.MethodGet, path, "", nil)
 		if resp.StatusCode != http.StatusOK {
 			t.Errorf("GET %s returned %d, want 200", path, resp.StatusCode)
@@ -418,6 +430,60 @@ func TestHealth(t *testing.T) {
 	health := decode[api.Health](t, resp)
 	if health.Status != api.Ok {
 		t.Errorf("status = %q, want ok", health.Status)
+	}
+}
+
+// TestFederationIdentity covers what the interface needs to tell somebody what
+// to follow, and that the federation routes are mounted on the same server.
+func TestFederationIdentity(t *testing.T) {
+	h := newHarness(t)
+
+	resp := h.do(t, http.MethodGet, "/api/federation", "", nil)
+	fed := decode[api.Federation](t, resp)
+
+	if fed.Handle != "@bookmarks@wonky.test" {
+		t.Errorf("handle = %q, want @bookmarks@wonky.test", fed.Handle)
+	}
+	if fed.Actor != "http://wonky.test/ap/actor" {
+		t.Errorf("actor = %q, want the actor URL", fed.Actor)
+	}
+	if fed.Followers != 0 {
+		t.Errorf("followers = %d on a fresh instance, want 0", fed.Followers)
+	}
+
+	// The handle is only worth showing if the lookup behind it resolves, and
+	// the actor it resolves to is served.
+	for _, path := range []string{
+		"/.well-known/webfinger?resource=acct:bookmarks@wonky.test",
+		"/ap/actor",
+		"/ap/outbox",
+	} {
+		resp := h.do(t, http.MethodGet, path, "", nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET %s returned %d, want 200", path, resp.StatusCode)
+		}
+	}
+}
+
+// TestInboxBypassesTheSessionCheck: a remote server proves itself with an HTTP
+// signature, so requireAuth must not be in its way. An unsigned POST should be
+// turned away by the signature check with a message about the signature, not
+// by the cookie check.
+func TestInboxBypassesTheSessionCheck(t *testing.T) {
+	h := newHarness(t)
+
+	resp := h.do(t, http.MethodPost, "/ap/inbox",
+		`{"type":"Follow","actor":"https://remote.test/users/a"}`, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("POST /ap/inbox returned %d, want 401", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("reading response: %v", err)
+	}
+	if !strings.Contains(string(body), "signature") {
+		t.Errorf("the inbox was refused by the session check, not the signature check: %s", body)
 	}
 }
 

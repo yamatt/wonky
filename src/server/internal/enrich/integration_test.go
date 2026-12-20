@@ -85,7 +85,7 @@ func TestEnrichmentFillsTitleAndScreenshot(t *testing.T) {
 		t.Fatalf("saving bookmark: %v", err)
 	}
 
-	e.Enqueue(id)
+	e.Enqueue(id, false)
 
 	meta := waitForMetadata(t, st, id, func(m map[string]any) bool {
 		return m["title"] != nil && m["screenshot_path"] != nil
@@ -145,7 +145,7 @@ func TestEnrichmentKeepsSubmittedMetadata(t *testing.T) {
 		t.Fatalf("saving bookmark: %v", err)
 	}
 
-	e.Enqueue(id)
+	e.Enqueue(id, false)
 
 	meta := waitForMetadata(t, st, id, func(m map[string]any) bool { return m["description"] != nil })
 	if meta["title"] != "What I called it" {
@@ -239,7 +239,7 @@ func TestEnrichmentStoresAuthorDateAndArticle(t *testing.T) {
 		t.Fatalf("saving bookmark: %v", err)
 	}
 
-	e.Enqueue(id)
+	e.Enqueue(id, false)
 
 	meta := waitForMetadata(t, st, id, func(m map[string]any) bool {
 		return m["author"] != nil && m["published"] != nil

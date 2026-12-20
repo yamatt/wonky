@@ -53,22 +53,26 @@ Two dates, deliberately distinct: `created_at` is when the link was added here,
 feed's `pubDate` is `created_at`, because an item in this feed is "this was
 bookmarked".
 
-### Phase 3 Tables (Federation)
+Migration 5 added federation, as planned:
 
 ```sql
+-- migration 5
+CREATE TABLE ap_keys (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    private_pem TEXT NOT NULL,             -- RSA-2048, generated on first boot
+    public_pem  TEXT NOT NULL
+);
+
 CREATE TABLE ap_followers (
-    actor_id     TEXT PRIMARY KEY,         -- e.g., [https://mastodon.social/users/friend](https://mastodon.social/users/friend)
+    actor_id     TEXT PRIMARY KEY,         -- e.g. https://mastodon.social/users/friend
     inbox_url    TEXT NOT NULL,
     shared_inbox TEXT,
     created_at   TEXT NOT NULL
 );
-
-CREATE TABLE ap_keys (
-    id          INTEGER PRIMARY KEY CHECK (id = 1),
-    private_pem TEXT NOT NULL,             -- RSA-2048 keypair generated on first boot
-    public_pem  TEXT NOT NULL
-);
 ```
+
+No delivery queue table: broadcasts are fire-and-forget, so there is nothing
+pending to persist. See Phase 3 below.
 
 ---
 
@@ -171,15 +175,43 @@ of the JSON, so deployed instances upgrade without losing anything.
 
 **Goal:** Let friends follow your bookmark stream from Mastodon, GoToSocial, or other Fediverse servers.
 
-* [ ] Generate and persist an RSA-2048 keypair in `ap_keys` on first boot.
-* [ ] Implement the 4 core ActivityPub endpoints:
+**Status: built.** Lives in `src/server/internal/activitypub`. Four things
+differ from this plan:
+
+* The actor is a **`Service`**, not a `Person`. Nobody is typing these posts,
+  and Mastodon renders a `Service` with a "bot" badge — the right thing to tell
+  a reader about an automated stream. Every implementation allows following one.
+* **`go-fed/httpsig`** was used rather than either library named below. Note
+  that its verifier checks only the signature over the listed headers: it does
+  not compare `Digest` to the body, and does not hand back which headers were
+  covered. Both are done here, and both are load-bearing — without them a
+  signature over the date alone verifies perfectly and protects nothing.
+* Delivery is **fire-and-forget**: one attempt per inbox, failures logged, no
+  retry and no queue table. `/ap/outbox` and `/feed.xml` are the catch-up path
+  for a follower whose server was down.
+* The broadcast **waits for enrichment** instead of going out when the bookmark
+  is saved, so a post carries a title and a description rather than a bare URL.
+  `Update` and `Delete` are sent too, which the plan did not call for:
+  retracting matters more than announcing.
+
+`ENRICH_ALLOW_PRIVATE` now governs federation's outbound fetches as well. The
+inbox names a key to fetch before anything about the request has been verified,
+which makes it the more exposed of the two; the guard moved into
+`src/server/internal/safehttp` so both share it.
+
+* [x] Generate and persist an RSA-2048 keypair in `ap_keys` on first boot. Never regenerated once published: remote servers cache it, so rotating it would silently break every signature until each cache expired.
+* [x] Implement the 4 core ActivityPub endpoints:
   * `GET /.well-known/webfinger?resource=acct:<user>@<domain>`
-  * `GET /ap/actor` (`Person` JSON-LD document with `publicKeyPem`, `inbox`, `outbox`)
-  * `POST /ap/inbox` (verify incoming HTTP Signatures; handle `Follow` with `Accept` reply and `Undo` Follow)
+  * `GET /ap/actor` (JSON-LD document with `publicKeyPem`, `inbox`, `outbox`)
+  * `POST /ap/inbox` (verify incoming HTTP Signatures; handle `Follow` with `Accept` reply and `Undo` Follow). Also handles a departing server's `Delete`, which cannot be verified because its key is already gone, and answers `202` to everything else it is sent rather than making the far server retry.
   * `GET /ap/outbox` (`OrderedCollection` of recent bookmarks as `Create` → `Note`)
-* [ ] Add HTTP Signatures helper (e.g., `go-ap/auth` or `yukimochi/httpsig`) for signing outbound `POST` requests.
-* [ ] Broadcast new bookmarks asynchronously as `Note` objects (title, link, description, screenshot `attachment`, and hashtags from Phase 2 tags) to each unique `shared_inbox` / `inbox_url` in `ap_followers`.
-* [ ] Update `openapi.yaml` if exposing federation status/follower count to the SPA, and display `@user@domain` in the UI.
+  * Added beyond the four: `GET /ap/followers` and `GET /ap/following`, which the actor document advertises and remote servers fetch, and `GET /ap/bookmarks/{id}`, so the object an activity names is actually there.
+* [x] Add HTTP Signatures helper for signing outbound `POST` requests. Outbound `GET`s are signed too — Mastodon in authorized-fetch mode will not serve an actor document to an unsigned request, so reading a key needs this instance's own.
+* [x] Broadcast new bookmarks asynchronously as `Note` objects (title, link, description, screenshot `attachment`, and hashtags from Phase 2 tags) to each unique `shared_inbox` / `inbox_url` in `ap_followers`.
+* [x] Update `openapi.yaml` if exposing federation status/follower count to the SPA, and display `@user@domain` in the UI. `GET /api/federation` carries the handle and the count; the footer shows the handle as a copy button, because a handle has to be pasted into a search box on another server to be any use. The federation endpoints themselves are deliberately **not** in the contract: ActivityPub is specified by the W3C, and restating it would invite the two documents to disagree.
+* [~] Who the followers are is deliberately not exposed, by the API or the
+  followers collection. A follower's identity is theirs rather than this
+  instance's to publish, and nothing in the protocol needs it.
 
 ---
 
@@ -240,7 +272,10 @@ ENRICH_ALLOW_PRIVATE=false          # block fetches to private/loopback addresse
 
 LOG_LEVEL=info
 
-# ActivityPub (Phase 3)
+# ActivityPub. The domain half of the handle comes from BASE_URL, so the actor
+# is @${AP_USERNAME}@<host of BASE_URL>. The keypair is generated on first boot
+# and kept in the database, so there is no secret to supply here — but it does
+# mean the database is the instance's fediverse identity.
 AP_USERNAME=bookmarks
 ```
 

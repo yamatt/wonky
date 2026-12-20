@@ -39,6 +39,14 @@ func (s *Server) Router(spa fs.FS) http.Handler {
 	// part of a path segment, which "/media/{id}.webp" needs.
 	mux.HandleFunc("GET /media/", s.serveScreenshot)
 
+	// Federation registers on the bare mux, so the inbox does not pass through
+	// requireAuth: a remote server proves itself with an HTTP signature over
+	// the request, not with a session cookie, and requireAuth turns away every
+	// write that has none.
+	if s.fediverse != nil {
+		s.fediverse.Routes(mux)
+	}
+
 	// Everything else is the SPA.
 	mux.Handle("/", spaHandler(spa, s.log))
 

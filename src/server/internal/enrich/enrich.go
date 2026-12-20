@@ -16,12 +16,32 @@ import (
 	"time"
 
 	"github.com/yamatt/wonky/src/server/internal/config"
+	"github.com/yamatt/wonky/src/server/internal/safehttp"
 	"github.com/yamatt/wonky/src/server/internal/store"
 )
 
 // queueSize bounds how many bookmarks may be waiting for enrichment. Beyond
 // it, a save still succeeds and simply keeps the metadata it was given.
 const queueSize = 256
+
+// Announcer is told when a newly saved bookmark has finished enrichment and is
+// ready to be shared with the world. It is satisfied by *activitypub.Service.
+//
+// An interface rather than the concrete type so this package does not depend
+// on federation: enrichment is about reading pages, and would still be wanted
+// by an instance that federates nothing.
+type Announcer interface {
+	AnnounceCreate(ctx context.Context, b store.Bookmark)
+}
+
+// job is one unit of background work.
+type job struct {
+	id string
+	// announce marks a bookmark that has just been created, and so should be
+	// broadcast to followers once there is something worth sending. A
+	// re-saved bookmark is not announced: its followers have seen it.
+	announce bool
+}
 
 // Enricher runs background metadata fetches for newly saved bookmarks.
 type Enricher struct {
@@ -31,8 +51,11 @@ type Enricher struct {
 	client    *http.Client
 	userAgent string
 
-	jobs chan string
+	jobs chan job
 	wg   sync.WaitGroup
+
+	// announcer is optional and set once at startup, before any worker runs.
+	announcer Announcer
 
 	provider     *http.Client
 	providerOnce sync.Once
@@ -43,32 +66,24 @@ type Enricher struct {
 
 // New builds an Enricher. Call Start to run its workers.
 func New(cfg *config.Config, st *store.Store, log *slog.Logger) *Enricher {
-	transport := &http.Transport{
-		DialContext:           guardedDialer(cfg.EnrichAllowPrivate, cfg.EnrichTimeout),
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: cfg.EnrichTimeout,
-		MaxIdleConns:          16,
-		IdleConnTimeout:       60 * time.Second,
-	}
-
 	return &Enricher{
 		cfg:       cfg,
 		store:     st,
 		log:       log,
 		userAgent: "Wonky/" + cfg.Version + " (+" + cfg.BaseURL + ")",
-		client: &http.Client{
-			Transport: transport,
-			Timeout:   cfg.EnrichTimeout,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 5 {
-					return errors.New("too many redirects")
-				}
-				return checkURL(req.URL.String())
-			},
-		},
-		jobs: make(chan string, queueSize),
+		client:    safehttp.Client(cfg.EnrichAllowPrivate, cfg.EnrichTimeout, 5),
+		jobs:      make(chan job, queueSize),
 	}
 }
+
+// Announce arranges for newly created bookmarks to be broadcast once their
+// metadata has been fetched. Call it before Start.
+//
+// Broadcasting here rather than from the handler is what makes a federated
+// post worth reading: a bookmark is saved and returned before anything is
+// known about it but its URL, so an activity sent at that moment would carry a
+// bare link with no title, no description and no screenshot.
+func (e *Enricher) Announce(a Announcer) { e.announcer = a }
 
 // Start launches the worker pool. ctx bounds the work: cancelling it stops the
 // workers once their current job finishes.
@@ -85,11 +100,11 @@ func (e *Enricher) Start(ctx context.Context, workers int) {
 					select {
 					case <-ctx.Done():
 						return
-					case id, ok := <-e.jobs:
+					case j, ok := <-e.jobs:
 						if !ok {
 							return
 						}
-						e.run(ctx, id)
+						e.run(ctx, j)
 					}
 				}
 			}()
@@ -103,9 +118,12 @@ func (e *Enricher) Stop() {
 	e.wg.Wait()
 }
 
-// Enqueue schedules enrichment for a bookmark. It never blocks: if the queue
-// is full the bookmark simply keeps whatever metadata it was saved with.
-func (e *Enricher) Enqueue(id string) {
+// Enqueue schedules enrichment for a bookmark. Set announce for one that has
+// just been created, so it is broadcast to followers when the fetch is done.
+//
+// It never blocks: if the queue is full the bookmark simply keeps whatever
+// metadata it was saved with, and is not broadcast.
+func (e *Enricher) Enqueue(id string, announce bool) {
 	defer func() {
 		// Enqueue after Stop would panic on a closed channel; a dropped job at
 		// shutdown is not worth taking the process down for.
@@ -115,14 +133,16 @@ func (e *Enricher) Enqueue(id string) {
 	}()
 
 	select {
-	case e.jobs <- id:
+	case e.jobs <- job{id: id, announce: announce}:
 	default:
 		e.log.Warn("enrichment queue is full, skipping", "id", id)
 	}
 }
 
-// run enriches one bookmark, writing back whatever it managed to learn.
-func (e *Enricher) run(ctx context.Context, id string) {
+// run enriches one bookmark, writing back whatever it managed to learn, and
+// broadcasts it if it was newly created.
+func (e *Enricher) run(ctx context.Context, j job) {
+	id := j.id
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*e.cfg.EnrichTimeout+10*time.Second)
 	defer cancel()
 
@@ -190,20 +210,42 @@ func (e *Enricher) run(ctx context.Context, id string) {
 		}
 	}
 
-	if !changed {
-		return
+	if changed {
+		encoded, err := json.Marshal(meta)
+		if err != nil {
+			e.log.Error("could not encode enriched metadata", "id", id, "error", err)
+			return
+		}
+		if _, err := e.store.UpdateMetadata(ctx, id, encoded); err != nil {
+			if !errors.Is(err, store.ErrNotFound) {
+				e.log.Error("could not save enriched metadata", "id", id, "error", err)
+			}
+			return
+		}
+		e.log.Debug("bookmark enriched", "id", id)
 	}
 
-	encoded, err := json.Marshal(meta)
+	// Announced whether or not anything was learned: a page with no metadata
+	// to scrape, or one that could not be reached at all, is still a bookmark
+	// its followers should see.
+	e.announce(ctx, j)
+}
+
+// announce broadcasts a newly created bookmark, re-reading it so the activity
+// carries the metadata that was just written rather than the empty document it
+// was saved with.
+func (e *Enricher) announce(ctx context.Context, j job) {
+	if !j.announce || e.announcer == nil {
+		return
+	}
+	b, err := e.store.Get(ctx, j.id)
 	if err != nil {
-		e.log.Error("could not encode enriched metadata", "id", id, "error", err)
+		if !errors.Is(err, store.ErrNotFound) {
+			e.log.Error("could not read a bookmark to broadcast", "id", j.id, "error", err)
+		}
 		return
 	}
-	if _, err := e.store.UpdateMetadata(ctx, id, encoded); err != nil && !errors.Is(err, store.ErrNotFound) {
-		e.log.Error("could not save enriched metadata", "id", id, "error", err)
-		return
-	}
-	e.log.Debug("bookmark enriched", "id", id)
+	e.announcer.AnnounceCreate(ctx, b)
 }
 
 // hasContent reports whether article text has already been extracted for a
@@ -226,7 +268,7 @@ func emptyField(meta map[string]any, key string) bool {
 // the media directory. It returns the path the API should serve it at.
 func (e *Enricher) captureScreenshot(ctx context.Context, id, target string) (string, error) {
 	endpoint := expandProviderURL(e.cfg.ScreenshotProviderURL, target, e.cfg.ScreenshotAPIKey)
-	if err := checkURL(endpoint); err != nil {
+	if err := safehttp.CheckURL(endpoint); err != nil {
 		return "", fmt.Errorf("screenshot provider URL is not usable: %w", err)
 	}
 

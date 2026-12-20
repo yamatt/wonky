@@ -197,6 +197,34 @@ SELECT b.id,
                   WHERE c.bookmark_id = b.id), '')
   FROM bookmarks b;
 `,
+
+	// 5: federation.
+	//
+	// ap_keys holds exactly one row, enforced by the primary key check: the
+	// instance has one actor, so it has one signing key. The private half
+	// never leaves the database, which is also why it is not an environment
+	// variable like the session key — it is generated here on first boot and
+	// its public half is published at /ap/actor, so losing it means every
+	// remote server's cached copy becomes wrong.
+	//
+	// ap_followers is keyed on the remote actor id rather than its inbox:
+	// several actors on one server share an inbox, and it is the actor that
+	// follows. shared_inbox is nullable because not every server has one;
+	// delivery prefers it where it exists so one POST serves a whole instance.
+	`
+CREATE TABLE IF NOT EXISTS ap_keys (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    private_pem TEXT NOT NULL,             -- RSA-2048, generated on first boot
+    public_pem  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ap_followers (
+    actor_id     TEXT PRIMARY KEY,         -- e.g. https://mastodon.social/users/friend
+    inbox_url    TEXT NOT NULL,
+    shared_inbox TEXT,
+    created_at   TEXT NOT NULL             -- ISO-8601 UTC timestamp
+);
+`,
 }
 
 // migrate brings the database up to the current schema version, running only

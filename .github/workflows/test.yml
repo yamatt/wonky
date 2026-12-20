@@ -138,4 +138,19 @@ jobs:
           curl -fsS http://localhost:8080/api/bookmarks > /dev/null
           curl -fsS http://localhost:8080/feed.xml > /dev/null
           curl -fsS http://localhost:8080/ | grep -q '<div id="app">'
+
+          # Federation: the handle has to resolve to an actor, and that actor
+          # has to carry the key its signatures are checked against. A keypair
+          # is generated on first boot, so this also proves that happened.
+          curl -fsS 'http://localhost:8080/.well-known/webfinger?resource=acct:bookmarks@localhost:8080' \
+            | grep -q '/ap/actor'
+          curl -fsS -H 'Accept: application/activity+json' http://localhost:8080/ap/actor \
+            | grep -q 'BEGIN PUBLIC KEY'
+          curl -fsS http://localhost:8080/ap/outbox > /dev/null
+          # The inbox must refuse an unsigned activity.
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+            -H 'Content-Type: application/activity+json' \
+            -d '{"type":"Follow","actor":"https://remote.example/users/a"}' \
+            http://localhost:8080/ap/inbox)" = 401
+
           docker rm -f wonky

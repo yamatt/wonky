@@ -4,10 +4,10 @@ A self-hosted bookmark sharing service: one static binary holding a Go API, an
 embedded Svelte interface and a SQLite database. Bookmarks are public to read
 and shared over RSS; writing needs a Pocket ID (OIDC) login.
 
-This is **Phase 1** of [PLAN.md](PLAN.md). Tagging and search (Phase 2),
-ActivityPub federation (Phase 3) and the Firefox extension (Phase 4) are not
-built yet, though the schema, the auth model and the CORS configuration are
-laid out to accommodate them.
+Phases 1 to 3 of [PLAN.md](PLAN.md) are built: the core service, tagging and
+search, and ActivityPub federation. The Firefox extension (Phase 4) is not,
+though the auth model and the CORS configuration are laid out to accommodate
+it.
 
 ## What it does today
 
@@ -18,7 +18,8 @@ laid out to accommodate them.
 - Browse bookmarks as a card grid; edit the title, notes and tags, or delete.
 - Tag bookmarks and filter by tag, from the UI or the API.
 - Search everything, article text included, with the matching words highlighted.
-- Publish everything as an RSS feed at `/feed.xml`.
+- Publish everything as an RSS feed at `/feed.xml`, and as an ActivityPub
+  actor anyone on Mastodon, GoToSocial or the rest of the fediverse can follow.
 - Sign in with Pocket ID, with the session kept in an `HttpOnly` cookie that
   the Firefox extension will be able to reuse.
 
@@ -362,7 +363,8 @@ nobody is reading costs almost nothing.
 | `SCREENSHOT_PROVIDER_URL` | — | provider template; see below |
 | `SCREENSHOT_API_KEY` | — | sent as `{key}` or as a bearer token |
 | `ENRICH_TIMEOUT` | `15s` | per-fetch timeout for background metadata |
-| `ENRICH_ALLOW_PRIVATE` | `false` | allow enrichment fetches to private addresses |
+| `ENRICH_ALLOW_PRIVATE` | `false` | allow outbound fetches — enrichment and federation alike — to private addresses |
+| `AP_USERNAME` | `bookmarks` | local part of the fediverse handle; the domain comes from `BASE_URL` |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 
 ### Screenshots
@@ -433,6 +435,114 @@ bookmark that no longer exists.
 Migration 4 backfills every existing bookmark, so an instance upgrades into a
 populated index rather than one that only knows about things saved afterwards.
 
+## Federation
+
+The instance is a fediverse account. Someone on Mastodon, GoToSocial or
+anything else that speaks ActivityPub searches for
+`@bookmarks@your-domain`, follows it, and every bookmark you save afterwards
+arrives in their timeline with its title, description, your notes and your tags
+as hashtags.
+
+There is nothing to switch on. An instance always publishes an actor; it just
+has no followers until somebody follows it.
+
+| Endpoint | |
+| --- | --- |
+| `/.well-known/webfinger` | turns the handle into an actor URL — the first lookup a remote server does |
+| `/ap/actor` | the `Service` document, with the public key signatures are checked against |
+| `/ap/inbox` | `POST` only: `Follow`, `Undo` of a follow, and a departing server's `Delete` |
+| `/ap/outbox` | an `OrderedCollection` of recent bookmarks, as `Create` → `Note` |
+| `/ap/followers` | the count; see below |
+| `/ap/bookmarks/{id}` | one bookmark as a `Note`, at the id its activities name |
+
+These are not in `openapi.yaml`. The contract describes the REST API the
+interface and the extension speak; ActivityPub is specified by the W3C, and
+restating it in a second document would only invite the two to disagree. What
+the interface needs — the handle and the follower count — is exposed through
+`GET /api/federation`, which is in the contract.
+
+### The actor is a `Service`, not a `Person`
+
+A departure from the plan, and a deliberate one: nobody is typing these posts.
+Mastodon renders a `Service` with a "bot" badge, which is the right thing to
+tell a reader about an automated bookmark stream, and every implementation
+allows following one.
+
+### The keypair is the instance's identity
+
+RSA-2048, generated on first boot and kept in `ap_keys`. Unlike the session
+key it is not an environment variable, because it is *published*: every server
+that has followed this one has cached it. Rotating it by changing a
+configuration value would silently break every signature until each of those
+caches expired, so it lives in the database beside the followers it
+authenticates to, and is never regenerated once written.
+
+Two consequences worth knowing. Restoring an old database backup over a live
+one restores an old key, and signatures will fail until remote servers refetch
+the actor. And if two processes ever boot against one fresh database, whichever
+writes its key first wins — the other adopts it rather than overwriting, so the
+instance can only ever have one identity.
+
+### What the inbox trusts
+
+The inbox is the one endpoint that acts on an unauthenticated request, so the
+order of its checks is the security model:
+
+1. Read a bounded body.
+2. Find out which key the signature claims, and fetch that actor document.
+3. Check that the document was found where it says it lives, and that the key
+   belongs to the actor publishing it — otherwise a hostile server could hand
+   back a document claiming to be somebody else's account, and its key would
+   then verify that account's signatures.
+4. Check the signature covers `(request-target)`, `host`, `date` and `digest`.
+   A signature protects only what it covers; one over the date alone verifies
+   perfectly and protects nothing.
+5. Check the `Digest` header is the digest of the body that actually arrived.
+   Verifying the signature proves the header was not altered, not that it
+   describes this body.
+6. Check the signer is the actor the activity claims to be from. Without this,
+   anyone with a valid key could post an activity in somebody else's name and
+   have it accepted because the signature checked out.
+
+Only then is the activity read. Fetching an actor is itself a request to a host
+chosen by an unauthenticated stranger, so it goes through the same
+private-address guard as enrichment — see `src/server/internal/safehttp`.
+
+Anything the inbox handles answers `202 Accepted`, including the activities it
+deliberately ignores. A `Like` arriving at a bookmark feed is received and
+dropped; answering `4xx` would only make the far server retry it.
+
+The one exception to all of this is a server deleting itself. Its key is
+already gone, so the fetch that would verify the signature fails by design: an
+unverifiable `Delete` whose object is the actor sending it removes that
+follower, and is logged as having been taken on trust.
+
+### Delivery is fire and forget
+
+One signed `POST` per distinct inbox, in the background, with failures logged
+and not retried. Followers on one server share its `sharedInbox`, so a crowd on
+one Mastodon instance costs one request rather than a hundred.
+
+A follower whose server was down when a bookmark was saved does not get a
+second chance at that activity — `/ap/outbox` and `/feed.xml` are the catch-up
+path. That is the bargain "lightweight federation" makes, and it is why there
+is no delivery queue table.
+
+A broadcast waits for enrichment rather than going out when the bookmark is
+saved. A bookmark is saved and returned before anything is known about it but
+its URL, so an activity sent at that moment would carry a bare link with no
+title, no description and no screenshot. Editing a bookmark sends an `Update`,
+and deleting one sends a `Delete` — retracting matters more than announcing,
+since a bookmark removed here should not go on being shown by every server that
+received it.
+
+### Followers are counted, not named
+
+`/ap/followers` reports its real total and serves empty pages. A follower's
+identity is theirs rather than this instance's to publish, and nothing in the
+protocol needs it. Mastodon does the same for a hidden follower list, so remote
+servers already handle it.
+
 ## Identity and permissions
 
 Ownership is keyed on the OIDC `sub` claim and nothing else — never an email
@@ -474,11 +584,13 @@ are deliberately bookmarking things on your own LAN.
 openapi.yaml                   the contract everything else is generated from
 spec.go                        embeds it, so the binary serves what it implements
 src/server/main.go             entry point
+src/server/internal/activitypub/ actor, inbox, outbox, HTTP signatures, delivery
 src/server/internal/api/       handlers, routing, generated server interface
 src/server/internal/auth/      Pocket ID OIDC flow, session cookie, requireAuth
 src/server/internal/config/    environment configuration
 src/server/internal/enrich/    background metadata, article text and screenshot fetching
 src/server/internal/feed/      RSS rendering
+src/server/internal/safehttp/  the outbound-request guard both of those share
 src/server/internal/store/     SQLite schema and queries
 src/server/internal/web/       //go:embed of the built interface
 src/ui/                        Svelte 5 + Vite interface

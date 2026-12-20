@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -125,5 +126,71 @@ func TestExplicitBaseURLWinsOverTheFlyAppName(t *testing.T) {
 	}
 	if cfg.BaseURL != "https://bookmarks.example.com" {
 		t.Errorf("BaseURL = %q, want the custom domain to win", cfg.BaseURL)
+	}
+}
+
+func TestAPHandleIsDerivedFromTheBaseURL(t *testing.T) {
+	t.Setenv("BASE_URL", "https://bookmarks.example.com")
+	t.Setenv("AP_USERNAME", "links")
+
+	cfg, err := config.Load("test")
+	if err != nil {
+		t.Fatalf("loading config: %v", err)
+	}
+
+	if got, want := cfg.APHandle(), "@links@bookmarks.example.com"; got != want {
+		t.Errorf("APHandle() = %q, want %q", got, want)
+	}
+	if got, want := cfg.APDomain(), "bookmarks.example.com"; got != want {
+		t.Errorf("APDomain() = %q, want %q", got, want)
+	}
+	if got, want := cfg.APActorID(), "https://bookmarks.example.com/ap/actor"; got != want {
+		t.Errorf("APActorID() = %q, want %q", got, want)
+	}
+	if got, want := cfg.APKeyID(), "https://bookmarks.example.com/ap/actor#main-key"; got != want {
+		t.Errorf("APKeyID() = %q, want %q", got, want)
+	}
+}
+
+func TestAPUsernameDefaults(t *testing.T) {
+	t.Setenv("BASE_URL", "https://bookmarks.example.com")
+
+	cfg, err := config.Load("test")
+	if err != nil {
+		t.Fatalf("loading config: %v", err)
+	}
+	if got, want := cfg.APHandle(), "@bookmarks@bookmarks.example.com"; got != want {
+		t.Errorf("APHandle() = %q, want %q", got, want)
+	}
+
+	// A Config assembled by hand, as the tests elsewhere do, must not end up
+	// with a broken handle just because it never went through Load.
+	byHand := &config.Config{BaseURL: "https://elsewhere.example"}
+	if got, want := byHand.APHandle(), "@bookmarks@elsewhere.example"; got != want {
+		t.Errorf("a hand-built config gives APHandle() = %q, want %q", got, want)
+	}
+}
+
+// TestAPUsernameIsValidated: the local part of an acct: URI is not a free-text
+// field, and a handle nobody's server can parse is a handle nobody can follow.
+func TestAPUsernameIsValidated(t *testing.T) {
+	for _, bad := range []string{"has space", "has@at", "has/slash", "has:colon", strings.Repeat("a", 65)} {
+		t.Run(bad, func(t *testing.T) {
+			t.Setenv("BASE_URL", "https://bookmarks.example.com")
+			t.Setenv("AP_USERNAME", bad)
+			if _, err := config.Load("test"); err == nil {
+				t.Errorf("AP_USERNAME=%q was accepted", bad)
+			}
+		})
+	}
+
+	for _, ok := range []string{"bookmarks", "my-links", "my_links", "links.2", "Links"} {
+		t.Run(ok, func(t *testing.T) {
+			t.Setenv("BASE_URL", "https://bookmarks.example.com")
+			t.Setenv("AP_USERNAME", ok)
+			if _, err := config.Load("test"); err != nil {
+				t.Errorf("AP_USERNAME=%q was rejected: %v", ok, err)
+			}
+		})
 	}
 }

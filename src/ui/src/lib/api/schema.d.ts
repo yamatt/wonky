@@ -84,6 +84,37 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/federation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * How this instance appears on the fediverse
+         * @description The handle to follow and how many accounts already do. Public, like the
+         *     rest of the read API: it is the same information the actor document at
+         *     `/ap/actor` already publishes.
+         *
+         *     Who the followers are is deliberately not exposed. A follower's
+         *     identity is theirs rather than this instance's to publish, and nothing
+         *     in the interface needs it.
+         *
+         *     The federation endpoints themselves are not described in this
+         *     document. ActivityPub is specified by the W3C and has its own content
+         *     types and identifiers; restating it here would only invite the two to
+         *     disagree.
+         */
+        get: operations["getFederation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me": {
         parameters: {
             query?: never;
@@ -282,6 +313,26 @@ export interface components {
         };
         TagList: {
             items: components["schemas"]["TagCount"][];
+        };
+        Federation: {
+            /**
+             * @description The instance's fediverse handle, as a person would type it into the
+             *     search box on their own server.
+             * @example @bookmarks@bookmarks.example.com
+             */
+            handle: string;
+            /**
+             * Format: uri
+             * @description The actor document this handle resolves to.
+             * @example https://bookmarks.example.com/ap/actor
+             */
+            actor: string;
+            /**
+             * Format: int64
+             * @description How many accounts follow this instance's bookmark stream.
+             * @example 12
+             */
+            followers: number;
         };
         Bookmark: {
             id: components["schemas"]["BookmarkId"];
@@ -559,6 +610,27 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TagList"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getFederation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description This instance's federation identity. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Federation"];
                 };
             };
             default: components["responses"]["Error"];

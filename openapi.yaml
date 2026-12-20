@@ -205,6 +205,34 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  /api/federation:
+    get:
+      tags: [system]
+      operationId: getFederation
+      summary: How this instance appears on the fediverse
+      description: |
+        The handle to follow and how many accounts already do. Public, like the
+        rest of the read API: it is the same information the actor document at
+        `/ap/actor` already publishes.
+
+        Who the followers are is deliberately not exposed. A follower's
+        identity is theirs rather than this instance's to publish, and nothing
+        in the interface needs it.
+
+        The federation endpoints themselves are not described in this
+        document. ActivityPub is specified by the W3C and has its own content
+        types and identifiers; restating it here would only invite the two to
+        disagree.
+      responses:
+        '200':
+          description: This instance's federation identity.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Federation'
+        default:
+          $ref: '#/components/responses/Error'
+
   /api/me:
     get:
       tags: [auth]
@@ -448,6 +476,28 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TagCount'
+
+    Federation:
+      type: object
+      required: [handle, actor, followers]
+      properties:
+        handle:
+          type: string
+          description: |
+            The instance's fediverse handle, as a person would type it into the
+            search box on their own server.
+          example: '@bookmarks@bookmarks.example.com'
+        actor:
+          type: string
+          format: uri
+          description: The actor document this handle resolves to.
+          example: https://bookmarks.example.com/ap/actor
+        followers:
+          type: integer
+          format: int64
+          minimum: 0
+          description: How many accounts follow this instance's bookmark stream.
+          example: 12
 
     Bookmark:
       type: object

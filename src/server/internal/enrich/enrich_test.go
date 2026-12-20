@@ -1,7 +1,6 @@
 package enrich
 
 import (
-	"net"
 	"strings"
 	"testing"
 )
@@ -77,37 +76,6 @@ func TestExpandProviderURL(t *testing.T) {
 	}
 }
 
-func TestIsPublicRejectsInternalAddresses(t *testing.T) {
-	private := []string{
-		"127.0.0.1", "10.0.0.1", "192.168.1.1", "172.16.0.1",
-		"169.254.169.254", "0.0.0.0", "::1", "fe80::1", "100.64.0.1",
-	}
-	for _, addr := range private {
-		if isPublic(mustIP(t, addr)) {
-			t.Errorf("%s was treated as a public address", addr)
-		}
-	}
-
-	for _, addr := range []string{"93.184.216.34", "1.1.1.1", "2606:4700:4700::1111"} {
-		if !isPublic(mustIP(t, addr)) {
-			t.Errorf("%s was treated as internal", addr)
-		}
-	}
-}
-
-func TestCheckURL(t *testing.T) {
-	for _, ok := range []string{"https://example.com/a", "http://example.com"} {
-		if err := checkURL(ok); err != nil {
-			t.Errorf("checkURL(%q) = %v, want nil", ok, err)
-		}
-	}
-	for _, bad := range []string{"ftp://example.com", "file:///etc/passwd", "https://", "nonsense"} {
-		if err := checkURL(bad); err == nil {
-			t.Errorf("checkURL(%q) was accepted", bad)
-		}
-	}
-}
-
 func TestEmptyField(t *testing.T) {
 	meta := map[string]any{"title": "set", "blank": "   ", "nil": nil, "number": 1}
 	cases := map[string]bool{"title": false, "blank": true, "nil": true, "missing": true, "number": false}
@@ -116,13 +84,4 @@ func TestEmptyField(t *testing.T) {
 			t.Errorf("emptyField(%q) = %v, want %v", key, got, want)
 		}
 	}
-}
-
-func mustIP(t *testing.T, s string) net.IP {
-	t.Helper()
-	ip := net.ParseIP(s)
-	if ip == nil {
-		t.Fatalf("%q is not an IP address", s)
-	}
-	return ip
 }

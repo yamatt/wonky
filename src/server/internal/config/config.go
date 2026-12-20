@@ -55,11 +55,53 @@ type Config struct {
 	EnrichTimeout time.Duration
 	// EnrichAllowPrivate permits enrichment fetches to private and loopback
 	// addresses. Off by default so a bookmark URL cannot be used to probe the
-	// network the instance sits on.
+	// network the instance sits on. It also governs federation's outbound
+	// fetches, which are the more exposed of the two: an inbox POST names the
+	// key to fetch before anything about it has been verified.
 	EnrichAllowPrivate bool
+
+	// APUsername is the local part of the instance's fediverse handle, so the
+	// actor is @<APUsername>@<host of BaseURL>.
+	APUsername string
 
 	Version string
 }
+
+// DefaultAPUsername is the local part of the handle when none is configured.
+const DefaultAPUsername = "bookmarks"
+
+// APDomain is the host remote servers know this instance by: the host of
+// BaseURL, which is also the domain half of the fediverse handle.
+//
+// Derived here rather than stored, so it cannot drift from BaseURL and so a
+// Config assembled by hand — as the tests do — still has a working handle.
+func (c *Config) APDomain() string {
+	u, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return ""
+	}
+	return u.Host
+}
+
+// APName is the local part of the handle.
+func (c *Config) APName() string {
+	if c.APUsername == "" {
+		return DefaultAPUsername
+	}
+	return c.APUsername
+}
+
+// APHandle is the instance's fediverse handle, as a person would type it into
+// a search box on another server.
+func (c *Config) APHandle() string { return "@" + c.APName() + "@" + c.APDomain() }
+
+// APActorID is the actor's canonical id, which is also the URL its document is
+// served from. Every other federation identifier is built from it.
+func (c *Config) APActorID() string { return c.BaseURL + "/ap/actor" }
+
+// APKeyID identifies the actor's signing key, as it appears in the keyId of
+// every signature this instance makes.
+func (c *Config) APKeyID() string { return c.APActorID() + "#main-key" }
 
 // AuthEnabled reports whether OIDC is configured. Without it the instance is
 // read-only.
@@ -104,6 +146,7 @@ func Load(version string) (*Config, error) {
 		ScreenshotProviderURL: os.Getenv("SCREENSHOT_PROVIDER_URL"),
 		ScreenshotAPIKey:      os.Getenv("SCREENSHOT_API_KEY"),
 		EnrichTimeout:         15 * time.Second,
+		APUsername:            env("AP_USERNAME", "bookmarks"),
 		Version:               version,
 	}
 
@@ -112,6 +155,10 @@ func Load(version string) (*Config, error) {
 		return nil, fmt.Errorf("BASE_URL must be an absolute URL, got %q", c.BaseURL)
 	}
 	c.SecureCookies = u.Scheme == "https"
+
+	if err := validUsername(c.APUsername); err != nil {
+		return nil, fmt.Errorf("AP_USERNAME: %w", err)
+	}
 
 	if c.RedirectURL == "" {
 		c.RedirectURL = c.BaseURL + "/auth/callback"
@@ -147,6 +194,26 @@ func defaultBaseURL() string {
 		return "https://" + app + ".fly.dev"
 	}
 	return "http://localhost:8080"
+}
+
+// validUsername keeps the handle to what WebFinger and a fediverse search box
+// can carry: an "acct:" local part is not a free-text field.
+func validUsername(name string) error {
+	if name == "" {
+		return fmt.Errorf("must not be empty")
+	}
+	if len(name) > 64 {
+		return fmt.Errorf("must be at most 64 characters, got %d", len(name))
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '_', r == '-', r == '.':
+		default:
+			return fmt.Errorf("may only contain letters, digits, underscore, hyphen and dot, got %q", r)
+		}
+	}
+	return nil
 }
 
 func env(key, fallback string) string {

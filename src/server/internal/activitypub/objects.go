@@ -1,0 +1,248 @@
+package activitypub
+
+import (
+	"encoding/json"
+	"fmt"
+	"html"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/yamatt/wonky/src/server/internal/store"
+)
+
+// Note is one bookmark as the fediverse sees it.
+type Note struct {
+	Context      any      `json:"@context,omitempty"`
+	ID           string   `json:"id"`
+	Type         string   `json:"type"`
+	AttributedTo string   `json:"attributedTo"`
+	Published    string   `json:"published"`
+	URL          string   `json:"url,omitempty"`
+	Content      string   `json:"content"`
+	Summary      string   `json:"summary,omitempty"`
+	To           []string `json:"to"`
+	CC           []string `json:"cc,omitempty"`
+	Attachment   []Attach `json:"attachment,omitempty"`
+	Tag          []Tag    `json:"tag,omitempty"`
+
+	// Sensitive is always false here, but Mastodon expects the field and
+	// treats its absence inconsistently.
+	Sensitive bool `json:"sensitive"`
+}
+
+// Attach is an image attached to a Note, which for a bookmark is its
+// screenshot.
+type Attach struct {
+	Type      string `json:"type"`
+	MediaType string `json:"mediaType,omitempty"`
+	URL       string `json:"url"`
+	Name      string `json:"name,omitempty"`
+}
+
+// Tag is a hashtag on a Note, built from a bookmark's tags.
+type Tag struct {
+	Type string `json:"type"`
+	Href string `json:"href"`
+	Name string `json:"name"`
+}
+
+// Activity wraps an object for delivery: the Create, Update or Delete that
+// carries a Note to a follower's inbox, and the Accept that answers a Follow.
+type Activity struct {
+	Context   any      `json:"@context,omitempty"`
+	ID        string   `json:"id"`
+	Type      string   `json:"type"`
+	Actor     string   `json:"actor"`
+	Published string   `json:"published,omitempty"`
+	To        []string `json:"to,omitempty"`
+	CC        []string `json:"cc,omitempty"`
+	Object    any      `json:"object"`
+}
+
+// noteID is the stable identifier for a bookmark's Note. It has to stay the
+// same across an Update or a Delete, or remote servers will treat the later
+// activity as being about something they have never seen.
+func (s *Service) noteID(id string) string {
+	return s.cfg.BaseURL + "/ap/bookmarks/" + id
+}
+
+// audience is who every bookmark activity goes to: anyone, addressed to the
+// public collection, with followers carbon-copied so it reaches their
+// timelines rather than only their profile view of this actor.
+func (s *Service) audience() (to, cc []string) {
+	return []string{Public}, []string{s.cfg.BaseURL + "/ap/followers"}
+}
+
+// Note renders a bookmark as a Note. Pass standalone for a document that will
+// be served on its own, which needs its own @context; nested inside an
+// activity it inherits the activity's.
+func (s *Service) Note(b store.Bookmark, standalone bool) Note {
+	meta := decodeMetadata(b.Metadata)
+	to, cc := s.audience()
+
+	n := Note{
+		ID:           s.noteID(b.ID),
+		Type:         "Note",
+		AttributedTo: s.cfg.APActorID(),
+		Published:    b.CreatedAt.UTC().Format(time.RFC3339),
+		// The Note is about the page, so its url is the page. There is no
+		// per-bookmark view on this instance to point at instead.
+		URL:       b.URL,
+		Content:   s.content(b, meta),
+		To:        to,
+		CC:        cc,
+		Sensitive: false,
+	}
+	if standalone {
+		n.Context = contextURL
+	}
+
+	if shot := strings.TrimSpace(meta["screenshot_path"]); shot != "" {
+		n.Attachment = []Attach{{
+			Type:      "Image",
+			MediaType: "image/webp",
+			URL:       s.cfg.BaseURL + shot,
+			Name:      "Screenshot of " + displayTitle(b, meta),
+		}}
+	}
+
+	for _, tag := range b.Tags {
+		n.Tag = append(n.Tag, Tag{
+			Type: "Hashtag",
+			// Pointing at this instance's own filtered view rather than a
+			// remote tag timeline: following the link should show the other
+			// bookmarks filed under it here.
+			Href: s.cfg.BaseURL + "/?tag=" + url.QueryEscape(tag),
+			Name: "#" + tag,
+		})
+	}
+	return n
+}
+
+// content builds the HTML body of a bookmark's post.
+//
+// Everything interpolated here came from somewhere else — a page's own title,
+// whatever the person typed — so every part of it is escaped. Remote servers
+// sanitize what they render, but they are not the only consumers, and a
+// federated post is not the place to rely on somebody else's filter.
+func (s *Service) content(b store.Bookmark, meta map[string]string) string {
+	var sb strings.Builder
+
+	title := displayTitle(b, meta)
+	sb.WriteString(`<p><a href="`)
+	sb.WriteString(html.EscapeString(b.URL))
+	sb.WriteString(`" rel="nofollow noopener" target="_blank">`)
+	sb.WriteString(html.EscapeString(title))
+	sb.WriteString(`</a></p>`)
+
+	if desc := strings.TrimSpace(meta["description"]); desc != "" {
+		sb.WriteString("<p>")
+		sb.WriteString(html.EscapeString(desc))
+		sb.WriteString("</p>")
+	}
+	// Notes are the person's own commentary, so they are worth distinguishing
+	// from the page's description rather than running the two together.
+	if notes := strings.TrimSpace(b.Notes); notes != "" {
+		sb.WriteString("<p>")
+		sb.WriteString(strings.ReplaceAll(html.EscapeString(notes), "\n", "<br />"))
+		sb.WriteString("</p>")
+	}
+
+	if len(b.Tags) > 0 {
+		sb.WriteString("<p>")
+		for i, tag := range b.Tags {
+			if i > 0 {
+				sb.WriteString(" ")
+			}
+			sb.WriteString(`<a href="`)
+			sb.WriteString(html.EscapeString(s.cfg.BaseURL + "/?tag=" + url.QueryEscape(tag)))
+			sb.WriteString(`" class="mention hashtag" rel="tag">#<span>`)
+			sb.WriteString(html.EscapeString(tag))
+			sb.WriteString(`</span></a>`)
+		}
+		sb.WriteString("</p>")
+	}
+	return sb.String()
+}
+
+// CreateActivity announces a newly saved bookmark.
+func (s *Service) CreateActivity(b store.Bookmark) Activity {
+	to, cc := s.audience()
+	return Activity{
+		Context: contextURL,
+		// Derived from the Note's id rather than random, so re-delivering the
+		// same bookmark is idempotent at the far end: a server that has
+		// already seen this id drops the duplicate instead of posting twice.
+		ID:        s.noteID(b.ID) + "/create",
+		Type:      "Create",
+		Actor:     s.cfg.APActorID(),
+		Published: b.CreatedAt.UTC().Format(time.RFC3339),
+		To:        to,
+		CC:        cc,
+		Object:    s.Note(b, false),
+	}
+}
+
+// UpdateActivity tells followers a bookmark's details have changed.
+//
+// Unlike Create, the id carries a timestamp: an Update is a distinct event
+// each time it happens, and a receiving server that deduplicated on a fixed id
+// would show only the first edit.
+func (s *Service) UpdateActivity(b store.Bookmark, at time.Time) Activity {
+	to, cc := s.audience()
+	return Activity{
+		Context:   contextURL,
+		ID:        fmt.Sprintf("%s/update/%d", s.noteID(b.ID), at.UTC().Unix()),
+		Type:      "Update",
+		Actor:     s.cfg.APActorID(),
+		Published: at.UTC().Format(time.RFC3339),
+		To:        to,
+		CC:        cc,
+		Object:    s.Note(b, false),
+	}
+}
+
+// DeleteActivity retracts a bookmark. The object becomes a Tombstone: the Note
+// is gone, and the id is all a remote server needs to find its copy.
+func (s *Service) DeleteActivity(id string, at time.Time) Activity {
+	to, cc := s.audience()
+	return Activity{
+		Context:   contextURL,
+		ID:        fmt.Sprintf("%s/delete/%d", s.noteID(id), at.UTC().Unix()),
+		Type:      "Delete",
+		Actor:     s.cfg.APActorID(),
+		Published: at.UTC().Format(time.RFC3339),
+		To:        to,
+		CC:        cc,
+		Object: map[string]any{
+			"id":   s.noteID(id),
+			"type": "Tombstone",
+		},
+	}
+}
+
+// displayTitle is what to call a bookmark when it has to be named: its title
+// if one was found, and the URL if not.
+func displayTitle(b store.Bookmark, meta map[string]string) string {
+	if title := strings.TrimSpace(meta["title"]); title != "" {
+		return title
+	}
+	return b.URL
+}
+
+// decodeMetadata pulls the string fields out of a metadata document, ignoring
+// anything of another shape.
+func decodeMetadata(raw json.RawMessage) map[string]string {
+	out := map[string]string{}
+	var generic map[string]any
+	if len(raw) == 0 || json.Unmarshal(raw, &generic) != nil {
+		return out
+	}
+	for k, v := range generic {
+		if s, ok := v.(string); ok {
+			out[k] = s
+		}
+	}
+	return out
+}
