@@ -53,6 +53,23 @@ func (s *Server) Router(spa fs.FS) http.Handler {
 	return s.withCommonHeaders(s.withCORS(mux))
 }
 
+// hardenMedia locks down a cached image response.
+//
+// These files were downloaded from other people's sites, and they are served
+// from this origin. That matters for SVG in particular, which is a document
+// format: it can carry script, and the page policy's `script-src 'self'`
+// would happily run it, since by then it *is* same-origin. Navigating
+// straight to an icon's URL would be enough.
+//
+// `sandbox` puts the response in a unique opaque origin with scripting
+// disabled, which costs nothing for an image and removes the whole class of
+// problem — rather than trying to decide which SVGs are safe, which is the
+// sanitizing trap again.
+func hardenMedia(w http.ResponseWriter) {
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+}
+
 // serveScreenshot serves a cached screenshot for /media/{id}.webp.
 func (s *Server) serveScreenshot(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(r.URL.Path, "/media/")
@@ -92,6 +109,7 @@ func (s *Server) serveScreenshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	hardenMedia(w)
 	// Screenshots are immutable for a given bookmark: a new capture replaces
 	// the file, and ServeContent revalidates on modification time.
 	w.Header().Set("Cache-Control", "public, max-age=86400")
@@ -188,6 +206,37 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 	})
 }
 
+// contentSecurityPolicy is deliberately strict: the interface is a single
+// embedded bundle that loads nothing from anywhere else, so everything can be
+// denied by default and allowed back one directive at a time.
+//
+// This is defence in depth, not the guarantee. Text from bookmarked pages
+// reaches the interface as plain data — search snippets arrive as runs of
+// plain text, and the card builds the <mark> elements itself — so there is no
+// escaping step to get wrong. `script-src 'self'` is what would stop an
+// injected <script> or an inline onerror= handler if that ever changed, and
+// `sandbox` on cached images (see hardenMedia) covers the one kind of file
+// this service serves that a browser can treat as a document.
+//
+//	default-src 'none'  deny everything not named below
+//	script-src  'self'  the one bundled module; no inline, no eval
+//	style-src   'self'  the one bundled stylesheet; no style="" attributes
+//	img-src     'self'  cached screenshots from /media, plus the data: URL
+//	            data:   the favicon in index.html is an inline SVG
+//	connect-src 'self'  the API is same-origin, by design
+//	form-action 'self'  nothing may be posted off-site
+//	base-uri    'none'  no <base> rewriting of relative URLs
+//	frame-ancestors     nobody may frame this; X-Frame-Options for old browsers
+const contentSecurityPolicy = "default-src 'none'; " +
+	"script-src 'self'; " +
+	"style-src 'self'; " +
+	"img-src 'self' data:; " +
+	"font-src 'self'; " +
+	"connect-src 'self'; " +
+	"form-action 'self'; " +
+	"base-uri 'none'; " +
+	"frame-ancestors 'none'"
+
 // withCommonHeaders applies defensive headers to every response.
 func (s *Server) withCommonHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -195,6 +244,7 @@ func (s *Server) withCommonHeaders(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		h.Set("X-Frame-Options", "DENY")
+		h.Set("Content-Security-Policy", contentSecurityPolicy)
 		next.ServeHTTP(w, r)
 	})
 }

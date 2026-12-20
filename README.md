@@ -453,6 +453,9 @@ rendered — a reader view, say, where paragraphs and links matter. Trafilatura
 can emit that as well as plain text. If that is ever built, `bluemonday` is the
 Go equivalent to reach for, applied to that HTML alone.
 
+The Content-Security-Policy described under [Security
+headers](#security-headers) is a further backstop, not the guarantee.
+
 ### Keeping the index honest
 
 The index is a standalone FTS5 table rather than an external-content one. It
@@ -578,6 +581,46 @@ received it.
 identity is theirs rather than this instance's to publish, and nothing in the
 protocol needs it. Mastodon does the same for a hidden follower list, so remote
 servers already handle it.
+
+## Security headers
+
+Every response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options:
+DENY`, `Referrer-Policy: strict-origin-when-cross-origin` and a
+Content-Security-Policy:
+
+```
+default-src 'none'; script-src 'self'; style-src 'self';
+img-src 'self' data:; font-src 'self'; connect-src 'self';
+form-action 'self'; base-uri 'none'; frame-ancestors 'none'
+```
+
+The interface is one embedded bundle that loads nothing from anywhere else, so
+everything is denied by default and allowed back a directive at a time. No
+`unsafe-inline`, no `unsafe-eval`, no wildcards — the build emits no inline
+script and no `style=` attributes, so none are needed. The one `data:` is the
+favicon in `index.html`, which is an inline SVG.
+
+Nothing in the interface renders untrusted markup — search snippets arrive as
+plain text runs, and every template escapes — so the policy is defence in
+depth rather than the thing standing between a bookmarked page and the DOM. It
+is worth having anyway: `script-src 'self'` means that a future mistake which
+did put markup in the DOM still could not run an injected `<script>` or an
+inline `onerror=` handler.
+
+Cached images under `/media/` get a stricter policy of their own, which
+replaces the one above for those responses:
+
+```
+default-src 'none'; style-src 'unsafe-inline'; sandbox
+```
+
+Those files were downloaded from other people's sites and are served from this
+origin, so the page policy's `script-src 'self'` would apply to them. That is
+fine for a PNG and not fine for an SVG, which is a document format that can
+carry script: navigating straight to one would be enough. `sandbox` puts the
+response in a unique opaque origin with scripting switched off, which costs an
+image nothing and removes the question of which SVGs are safe — the sanitizing
+trap again, in a different shape.
 
 ## Identity and permissions
 
