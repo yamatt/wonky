@@ -1,0 +1,359 @@
+import { flushSync, mount, unmount } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Bookmark, Session, TagCount } from "./lib/api/client";
+import { RequestFailed } from "./lib/api/client";
+import App from "./App.svelte";
+
+const {
+  getSession,
+  listBookmarks,
+  listTags,
+  logout,
+  getFederation,
+  createBookmark,
+  updateBookmark,
+  deleteBookmark,
+} = vi.hoisted(() => ({
+  getSession: vi.fn(),
+  listBookmarks: vi.fn(),
+  listTags: vi.fn(),
+  logout: vi.fn(),
+  getFederation: vi.fn(),
+  createBookmark: vi.fn(),
+  updateBookmark: vi.fn(),
+  deleteBookmark: vi.fn(),
+}));
+vi.mock("./lib/api/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./lib/api/client")>()),
+  getSession,
+  listBookmarks,
+  listTags,
+  logout,
+  getFederation,
+  createBookmark,
+  updateBookmark,
+  deleteBookmark,
+}));
+
+function session(overrides: Partial<Session> = {}): Session {
+  return { authenticated: false, ...overrides };
+}
+
+function bookmark(overrides: Partial<Bookmark> = {}): Bookmark {
+  return {
+    id: "abc123def456",
+    url: "https://example.com/article",
+    notes: "",
+    tags: [],
+    metadata: {},
+    created_at: "2026-01-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function tagCount(tag: string, count: number): TagCount {
+  return { tag, count };
+}
+
+function page(items: Bookmark[], total = items.length) {
+  return { items, total, limit: 24, offset: 0 };
+}
+
+let target: HTMLDivElement;
+let instance: ReturnType<typeof mount> | undefined;
+
+async function render() {
+  target = document.createElement("div");
+  document.body.appendChild(target);
+  instance = mount(App, { target });
+  await vi.waitFor(() => {
+    flushSync();
+    if (target.querySelector(".banner")?.textContent?.includes("Loading")) {
+      throw new Error("still loading");
+    }
+  });
+  return target;
+}
+
+function click(el: Element | null) {
+  if (!el) throw new Error("nothing to click");
+  el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  flushSync();
+}
+
+function buttonWithText(root: HTMLElement, text: string): HTMLButtonElement | null {
+  return (
+    [...root.querySelectorAll("button")].find((b) =>
+      b.textContent?.trim().startsWith(text),
+    ) ?? null
+  );
+}
+
+beforeEach(() => {
+  history.pushState({}, "", "/");
+  // The footer is not what these tests are about; let it stay empty unless a
+  // test stages its own answer.
+  getFederation.mockRejectedValue(new Error("not relevant here"));
+});
+
+afterEach(() => {
+  if (instance) unmount(instance);
+  target?.remove();
+  history.pushState({}, "", "/");
+  for (const m of [
+    getSession,
+    listBookmarks,
+    listTags,
+    logout,
+    getFederation,
+    createBookmark,
+    updateBookmark,
+    deleteBookmark,
+  ]) {
+    m.mockReset();
+  }
+});
+
+describe("initial load", () => {
+  it("shows the bookmark grid once session, bookmarks and tags have loaded", async () => {
+    getSession.mockResolvedValue(session());
+    listBookmarks.mockResolvedValue(
+      page([bookmark({ id: "a", metadata: { title: "First" } }), bookmark({ id: "b", metadata: { title: "Second" } })]),
+    );
+    listTags.mockResolvedValue({ items: [] });
+
+    const root = await render();
+
+    expect(root.textContent).toContain("First");
+    expect(root.textContent).toContain("Second");
+    expect(root.querySelector(".banner")).toBeNull();
+  });
+
+  it("invites a signed-out visitor to sign in when there is nothing saved yet", async () => {
+    getSession.mockResolvedValue(session());
+    listBookmarks.mockResolvedValue(page([]));
+    listTags.mockResolvedValue({ items: [] });
+
+    const root = await render();
+
+    expect(root.textContent).toContain("Nothing saved yet.");
+    expect(root.textContent).toContain("Sign in to add the first bookmark.");
+  });
+
+  it("shows the add form and a sign-out control when authenticated", async () => {
+    getSession.mockResolvedValue(session({ authenticated: true, name: "Ada" }));
+    listBookmarks.mockResolvedValue(page([]));
+    listTags.mockResolvedValue({ items: [] });
+
+    const root = await render();
+
+    expect(root.querySelector("#add-url")).not.toBeNull();
+    expect(root.textContent).toContain("Ada");
+    expect(buttonWithText(root, "Sign out")).not.toBeNull();
+    expect(root.querySelector("a.signin")).toBeNull();
+  });
+
+  it("shows a sign-in link when not authenticated", async () => {
+    getSession.mockResolvedValue(session());
+    listBookmarks.mockResolvedValue(page([]));
+    listTags.mockResolvedValue({ items: [] });
+
+    const root = await render();
+
+    expect(root.querySelector("#add-url")).toBeNull();
+    expect(root.querySelector("a.signin")).not.toBeNull();
+  });
+
+  it("surfaces the identity provider's own error from the auth_error query parameter", async () => {
+    history.pushState({}, "", "/?auth_error=access_denied");
+    getSession.mockResolvedValue(session());
+    listBookmarks.mockResolvedValue(page([]));
+    listTags.mockResolvedValue({ items: [] });
+
+    const root = await render();
+
+    expect(root.querySelector('[role="alert"]')?.textContent).toBe("Sign-in failed: access_denied");
+  });
+
+  it("shows the server's detail message when the initial load fails", async () => {
+    getSession.mockRejectedValue(new RequestFailed(500, { error: "could not read bookmarks" }));
+    listBookmarks.mockResolvedValue(page([]));
+    listTags.mockResolvedValue({ items: [] });
+
+    const root = await render();
+
+    expect(root.querySelector('[role="alert"]')?.textContent).toBe("could not read bookmarks");
+  });
+
+  it("falls back to a generic message when the failure is not a RequestFailed", async () => {
+    getSession.mockRejectedValue(new TypeError("network down"));
+    listBookmarks.mockResolvedValue(page([]));
+    listTags.mockResolvedValue({ items: [] });
+
+    const root = await render();
+
+    expect(root.querySelector('[role="alert"]')?.textContent).toBe("Could not reach the server.");
+  });
+});
+
+describe("tag filtering", () => {
+  it("re-queries by the clicked tag and reflects it in the URL", async () => {
+    getSession.mockResolvedValue(session());
+    listBookmarks.mockResolvedValue(page([bookmark()]));
+    listTags.mockResolvedValue({ items: [tagCount("go", 3), tagCount("svelte", 1)] });
+
+    const root = await render();
+    listBookmarks.mockClear();
+    listBookmarks.mockResolvedValue(page([bookmark({ tags: ["go"] })]));
+
+    click(buttonWithText(root, "go"));
+    await vi.waitFor(() => expect(listBookmarks).toHaveBeenCalledWith(
+      expect.objectContaining({ tag: "go" }),
+    ));
+    expect(new URLSearchParams(window.location.search).get("tag")).toBe("go");
+
+    // Clicking the active tag again clears the filter.
+    listBookmarks.mockClear();
+    listBookmarks.mockResolvedValue(page([bookmark()]));
+    click(buttonWithText(root, "go"));
+    await vi.waitFor(() => expect(listBookmarks).toHaveBeenCalledWith(
+      expect.objectContaining({ tag: "" }),
+    ));
+    expect(new URLSearchParams(window.location.search).has("tag")).toBe(false);
+  });
+
+  it("offers a way back to the full list when a filter has nothing in it", async () => {
+    history.pushState({}, "", "/?tag=nothing-here");
+    getSession.mockResolvedValue(session());
+    listBookmarks.mockResolvedValue(page([]));
+    listTags.mockResolvedValue({ items: [] });
+
+    const root = await render();
+    expect(root.textContent).toContain("Nothing tagged");
+    expect(root.textContent).toContain("nothing-here");
+
+    listBookmarks.mockClear();
+    listBookmarks.mockResolvedValue(page([bookmark()]));
+    click(buttonWithText(root, "Show everything"));
+    await vi.waitFor(() => expect(listBookmarks).toHaveBeenCalledWith(
+      expect.objectContaining({ tag: "" }),
+    ));
+  });
+});
+
+describe("search", () => {
+  it("debounces search-as-you-type before reloading", async () => {
+    getSession.mockResolvedValue(session());
+    listBookmarks.mockResolvedValue(page([bookmark()]));
+    listTags.mockResolvedValue({ items: [] });
+
+    const root = await render();
+    listBookmarks.mockClear();
+    listBookmarks.mockResolvedValue(page([bookmark({ metadata: { title: "Svelte" } })]));
+
+    vi.useFakeTimers();
+    try {
+      const input = root.querySelector<HTMLInputElement>("#q")!;
+      input.value = "svelte";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      flushSync();
+      expect(listBookmarks).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(listBookmarks).toHaveBeenCalledWith(expect.objectContaining({ q: "svelte" }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("runs immediately on submit, without waiting for the debounce", async () => {
+    getSession.mockResolvedValue(session());
+    listBookmarks.mockResolvedValue(page([bookmark()]));
+    listTags.mockResolvedValue({ items: [] });
+
+    const root = await render();
+    listBookmarks.mockClear();
+    listBookmarks.mockResolvedValue(page([bookmark()]));
+
+    const input = root.querySelector<HTMLInputElement>("#q")!;
+    input.value = "svelte";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    root.querySelector("form.searchbar")!.dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    );
+
+    await vi.waitFor(() => expect(listBookmarks).toHaveBeenCalledWith(
+      expect.objectContaining({ q: "svelte" }),
+    ));
+    expect(new URLSearchParams(window.location.search).get("q")).toBe("svelte");
+  });
+
+  it("clears the query and reloads the unfiltered list", async () => {
+    history.pushState({}, "", "/?q=svelte");
+    getSession.mockResolvedValue(session());
+    listBookmarks.mockResolvedValue(page([bookmark()]));
+    listTags.mockResolvedValue({ items: [] });
+
+    const root = await render();
+    listBookmarks.mockClear();
+    listBookmarks.mockResolvedValue(page([bookmark()]));
+
+    click(buttonWithText(root, "Clear"));
+    await vi.waitFor(() => expect(listBookmarks).toHaveBeenCalledWith(
+      expect.objectContaining({ q: "" }),
+    ));
+    expect(new URLSearchParams(window.location.search).has("q")).toBe(false);
+  });
+});
+
+describe("pagination", () => {
+  it("appends more results and hides the button once everything is shown", async () => {
+    getSession.mockResolvedValue(session());
+    listBookmarks.mockResolvedValue(page([bookmark({ id: "a" })], 2));
+    listTags.mockResolvedValue({ items: [] });
+
+    const root = await render();
+    expect(buttonWithText(root, "Show more")).not.toBeNull();
+
+    listBookmarks.mockResolvedValue(page([bookmark({ id: "b" })], 2));
+    click(buttonWithText(root, "Show more"));
+
+    await vi.waitFor(() => expect(root.querySelectorAll("article").length).toBe(2));
+    expect(buttonWithText(root, "Show more")).toBeNull();
+  });
+});
+
+describe("signing out", () => {
+  it("clears the session and shows the sign-in link again", async () => {
+    getSession.mockResolvedValue(session({ authenticated: true, name: "Ada" }));
+    listBookmarks.mockResolvedValue(page([]));
+    listTags.mockResolvedValue({ items: [] });
+    logout.mockResolvedValue(undefined);
+
+    const root = await render();
+    click(buttonWithText(root, "Sign out"));
+
+    await vi.waitFor(() => expect(root.querySelector("a.signin")).not.toBeNull());
+    expect(logout).toHaveBeenCalled();
+  });
+});
+
+describe("browser navigation", () => {
+  it("reloads from the URL on popstate, for the back and forward buttons", async () => {
+    getSession.mockResolvedValue(session());
+    listBookmarks.mockResolvedValue(page([bookmark()]));
+    listTags.mockResolvedValue({ items: [] });
+
+    await render();
+    listBookmarks.mockClear();
+    listBookmarks.mockResolvedValue(page([bookmark({ tags: ["go"] })]));
+
+    history.pushState({}, "", "/?tag=go");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+
+    await vi.waitFor(() => expect(listBookmarks).toHaveBeenCalledWith(
+      expect.objectContaining({ tag: "go" }),
+    ));
+  });
+});
