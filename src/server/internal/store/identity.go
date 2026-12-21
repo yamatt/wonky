@@ -19,6 +19,23 @@ func IDForURL(rawURL string) string {
 	return hex.EncodeToString(sum[:])[:12]
 }
 
+// ValidID reports whether id has the shape IDForURL produces: twelve
+// lower-case hex characters, nothing else. Every place that takes an id from
+// a URL path checks it against this before it goes anywhere near a lookup or
+// the filesystem, so there is one definition of the shape to keep in step
+// with IDForURL rather than three.
+func ValidID(id string) bool {
+	if len(id) != 12 {
+		return false
+	}
+	for _, c := range id {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // NormalizeURL canonicalises a URL before it is hashed and stored, so trivial
 // variations of the same link do not become separate bookmarks.
 func NormalizeURL(raw string) (string, error) {

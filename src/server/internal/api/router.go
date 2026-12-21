@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/yamatt/wonky/src/server/internal/enrich"
+	"github.com/yamatt/wonky/src/server/internal/store"
 )
 
 // Router builds the complete HTTP handler: the generated API routes, the
@@ -61,7 +62,7 @@ func (s *Server) serveFavicon(w http.ResponseWriter, r *http.Request) {
 
 	// The key comes from the URL and is about to be joined to a path, so it
 	// must be exactly what this service generates and nothing else.
-	if key == name || !validSiteKey(key) {
+	if key == name || !store.ValidID(key) {
 		http.NotFound(w, r)
 		return
 	}
@@ -94,20 +95,6 @@ func (s *Server) serveFavicon(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, key+".png", info.ModTime(), f)
 }
 
-// validSiteKey reports whether a path segment is one of this service's own
-// site keys: twelve lower-case hex characters, nothing else.
-func validSiteKey(key string) bool {
-	if len(key) != 12 {
-		return false
-	}
-	for _, c := range key {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
 // hardenMedia locks down a cached image response.
 //
 // These files were downloaded from other people's sites, and they are served
@@ -132,7 +119,7 @@ func (s *Server) serveScreenshot(w http.ResponseWriter, r *http.Request) {
 
 	// The id comes from the URL, so it must look exactly like one before it
 	// goes anywhere near the filesystem.
-	if id == name || !validID(id) {
+	if id == name || !store.ValidID(id) {
 		http.NotFound(w, r)
 		return
 	}
@@ -183,18 +170,6 @@ func sniffImageType(r io.Reader) string {
 		return ct
 	}
 	return ""
-}
-
-func validID(id string) bool {
-	if len(id) != 12 {
-		return false
-	}
-	for _, c := range id {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 // spaHandler serves the embedded Svelte build, falling back to index.html so

@@ -173,7 +173,7 @@ func (s *Service) ServeNote(w http.ResponseWriter, r *http.Request) {
 	if id == "" {
 		id = strings.TrimPrefix(r.URL.Path, "/ap/bookmarks/")
 	}
-	if !validBookmarkID(id) {
+	if !store.ValidID(id) {
 		s.fail(w, http.StatusNotFound, "no bookmark with id "+id)
 		return
 	}
@@ -215,17 +215,4 @@ func lastPage(total int64, perPage int) int64 {
 		return 1
 	}
 	return (total + int64(perPage) - 1) / int64(perPage)
-}
-
-// validBookmarkID matches the contract's id shape before anything is looked up.
-func validBookmarkID(id string) bool {
-	if len(id) != 12 {
-		return false
-	}
-	for _, c := range id {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }

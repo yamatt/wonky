@@ -324,12 +324,10 @@ func (s *Server) GetFederation(w http.ResponseWriter, r *http.Request) {
 
 // GetCurrentUser describes the caller's session.
 func (s *Server) GetCurrentUser(w http.ResponseWriter, r *http.Request) {
+	// The auth middleware already called SessionFrom for every request, not
+	// just writes, and attached the result here: there is nothing left for a
+	// second lookup on the same request to find that the first one did not.
 	session := auth.FromContext(r.Context())
-	if session == nil {
-		if got, err := s.auth.SessionFrom(r); err == nil {
-			session = got
-		}
-	}
 
 	out := Session{Authenticated: false}
 	if session.Valid() {

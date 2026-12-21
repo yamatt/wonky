@@ -634,6 +634,7 @@ has no followers until somebody follows it.
 | `/ap/inbox` | `POST` only: `Follow`, `Undo` of a follow, and a departing server's `Delete` |
 | `/ap/outbox` | an `OrderedCollection` of recent bookmarks, as `Create` → `Note` |
 | `/ap/followers` | the count; see below |
+| `/ap/following` | always empty; this instance follows nobody |
 | `/ap/bookmarks/{id}` | one bookmark as a `Note`, at the id its activities name |
 
 These are not in `openapi.yaml`. The contract describes the REST API the
