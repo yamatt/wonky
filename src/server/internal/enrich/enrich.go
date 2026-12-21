@@ -60,6 +60,11 @@ type Enricher struct {
 	provider     *http.Client
 	providerOnce sync.Once
 
+	// chromium is the fallback capturer used when no external provider is
+	// configured. Built eagerly so there is something to shut down in Stop
+	// even if it never ends up starting a browser.
+	chromium *chromiumCapturer
+
 	startOnce sync.Once
 	stopOnce  sync.Once
 }
@@ -73,6 +78,7 @@ func New(cfg *config.Config, st *store.Store, log *slog.Logger) *Enricher {
 		userAgent: "Wonky/" + cfg.Version + " (+" + cfg.BaseURL + ")",
 		client:    safehttp.Client(cfg.EnrichAllowPrivate, cfg.EnrichTimeout, 5),
 		jobs:      make(chan job, queueSize),
+		chromium:  newChromiumCapturer(cfg, log),
 	}
 }
 
@@ -116,6 +122,7 @@ func (e *Enricher) Start(ctx context.Context, workers int) {
 func (e *Enricher) Stop() {
 	e.stopOnce.Do(func() { close(e.jobs) })
 	e.wg.Wait()
+	e.chromium.stop()
 }
 
 // Enqueue schedules enrichment for a bookmark. Set announce for one that has
@@ -362,9 +369,29 @@ func emptyField(meta map[string]any, key string) bool {
 	return ok && strings.TrimSpace(s) == ""
 }
 
-// captureScreenshot asks the configured provider for an image and caches it in
-// the media directory. It returns the path the API should serve it at.
+// captureScreenshot renders a bookmark's screenshot and caches it in the
+// media directory, returning the path the API should serve it at.
 func (e *Enricher) captureScreenshot(ctx context.Context, id, target string) (string, error) {
+	return e.selectCapturer(target)(ctx, id, target)
+}
+
+// selectCapturer chooses how to capture a bookmark's screenshot. Every URL
+// gets the same capturer today — an external provider if one is configured,
+// headless Chromium otherwise — but this is the seam a future per-site
+// strategy would hang off: an oEmbed for a YouTube video, a Mastodon post
+// read through its own API, and so on, chosen by matching target rather
+// than by configuration.
+func (e *Enricher) selectCapturer(target string) func(ctx context.Context, id, target string) (string, error) {
+	if e.cfg.ScreenshotProviderURL != "" {
+		return e.captureViaProvider
+	}
+	return e.chromium.capture
+}
+
+// captureViaProvider asks the configured external provider for an image and
+// caches it in the media directory. It returns the path the API should
+// serve it at.
+func (e *Enricher) captureViaProvider(ctx context.Context, id, target string) (string, error) {
 	endpoint := expandProviderURL(e.cfg.ScreenshotProviderURL, target, e.cfg.ScreenshotAPIKey)
 	if err := safehttp.CheckURL(endpoint); err != nil {
 		return "", fmt.Errorf("screenshot provider URL is not usable: %w", err)

@@ -47,9 +47,17 @@ type Config struct {
 
 	// Screenshots: an external provider URL template. {url} is replaced with
 	// the percent-encoded bookmark URL, {url_raw} with the URL as-is (some
-	// providers want it unescaped) and {key} with SCREENSHOT_API_KEY.
+	// providers want it unescaped) and {key} with SCREENSHOT_API_KEY. When
+	// this is empty, screenshots are instead captured by a local headless
+	// Chromium, unless DisableScreenshots says not to bother with either.
 	ScreenshotProviderURL string
 	ScreenshotAPIKey      string
+	DisableScreenshots    bool
+
+	// ChromiumPath overrides where the headless browser binary is found.
+	// Empty means search the usual names on PATH (chromium, chromium-browser,
+	// google-chrome, ...), which is what the production image relies on.
+	ChromiumPath string
 
 	// EnrichTimeout bounds each outbound fetch for title/description/screenshot.
 	EnrichTimeout time.Duration
@@ -107,8 +115,12 @@ func (c *Config) APKeyID() string { return c.APActorID() + "#main-key" }
 // read-only.
 func (c *Config) AuthEnabled() bool { return c.Issuer != "" && c.ClientID != "" }
 
-// ScreenshotsEnabled reports whether a screenshot provider is configured.
-func (c *Config) ScreenshotsEnabled() bool { return c.ScreenshotProviderURL != "" }
+// ScreenshotsEnabled reports whether a bookmark's screenshot will be
+// captured at all — by an external provider if one is configured, or by the
+// local headless Chromium otherwise.
+func (c *Config) ScreenshotsEnabled() bool {
+	return c.ScreenshotProviderURL != "" || !c.DisableScreenshots
+}
 
 // CanWrite reports whether the given OIDC subject may modify bookmarks.
 func (c *Config) CanWrite(sub string) bool {
@@ -145,6 +157,7 @@ func Load(version string) (*Config, error) {
 		CORSOrigins:           splitList(os.Getenv("CORS_ORIGINS")),
 		ScreenshotProviderURL: os.Getenv("SCREENSHOT_PROVIDER_URL"),
 		ScreenshotAPIKey:      os.Getenv("SCREENSHOT_API_KEY"),
+		ChromiumPath:          os.Getenv("CHROMIUM_PATH"),
 		EnrichTimeout:         15 * time.Second,
 		APUsername:            env("AP_USERNAME", "bookmarks"),
 		Version:               version,
@@ -174,6 +187,9 @@ func Load(version string) (*Config, error) {
 		return nil, err
 	}
 	if err := parseBool("ENRICH_ALLOW_PRIVATE", &c.EnrichAllowPrivate); err != nil {
+		return nil, err
+	}
+	if err := parseBool("DISABLE_SCREENSHOTS", &c.DisableScreenshots); err != nil {
 		return nil, err
 	}
 

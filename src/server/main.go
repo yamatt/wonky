@@ -144,7 +144,10 @@ func announce(log *slog.Logger, cfg *config.Config, keys *auth.SigningKeys, fedi
 			"restricted", len(cfg.AllowedSubs) > 0)
 	}
 	if !cfg.ScreenshotsEnabled() {
-		log.Info("no screenshot provider configured; bookmarks will have no thumbnails")
+		log.Info("screenshots are disabled; bookmarks will have no thumbnails")
+	} else if cfg.ScreenshotProviderURL == "" {
+		log.Info("capturing screenshots with a local headless Chromium; " +
+			"set SCREENSHOT_PROVIDER_URL to use an external provider instead")
 	}
 	log.Info("federating",
 		"handle", fediverse.Handle(),

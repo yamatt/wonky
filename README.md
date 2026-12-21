@@ -15,7 +15,8 @@ it.
   description, author, publication date and article text extracted for you in
   the background.
 - Show each site's favicon, downloaded once per host and cached on disk.
-- Optionally capture a screenshot through an external provider.
+- Capture a screenshot of each bookmark with a local, headless Chromium, or
+  through an external provider if you'd rather not run a browser at all.
 - Browse bookmarks as a card grid; edit the title, notes and tags, or delete.
 - Write notes in Markdown, rendered in the card, in the feed and in the posts
   other servers receive.
@@ -300,13 +301,14 @@ docker run -p 8080:8080 -v wonky-data:/data \
   -e BASE_URL=http://localhost:8080 wonky
 ```
 
-The release image is `scratch` holding one statically linked binary and a CA
-certificate bundle — no shell, no package manager, nothing else. The bundle is
-there because Go reads TLS roots from the filesystem at runtime: on an empty
-image the cert pool comes up empty and every outbound HTTPS call fails, OIDC
-discovery included, so nobody could sign in. It is copied from the `golang`
-build stage, so the roots stay current through base image updates rather than
-needing a bump of their own.
+The release image is Alpine holding one statically linked binary, a headless
+Chromium for screenshot capture, and the small set of packages that need:
+CA certificates (for the Go binary's own outbound HTTPS, OIDC discovery
+included, and for Chromium's own TLS validation), `tini` as PID 1 to reap
+Chromium's helper processes, and a basic font set so captured pages are not
+full of missing-glyph boxes. Set `DISABLE_SCREENSHOTS=true` if you would
+rather not carry Chromium at all and don't want an external provider either
+— the image is still the same, just unused.
 
 ## Setting up Pocket ID
 
@@ -384,7 +386,10 @@ used by the deploy workflow.
 
 [`fly.toml`](fly.toml) describes a single machine with one volume for the
 database and the screenshot cache. SQLite lives on that volume, so the app must
-not scale past one machine; `max_machines_running` enforces it.
+not scale past one machine; `max_machines_running` enforces it. Its `[[vm]]`
+memory (1024 MB) is sized for running headless Chromium alongside the Go
+binary; lower it if `DISABLE_SCREENSHOTS=true` or `SCREENSHOT_PROVIDER_URL`
+means Chromium is never actually launched.
 
 ```sh
 fly launch --no-deploy --copy-config --name my-bookmarks
@@ -453,6 +458,8 @@ nobody is reading costs almost nothing.
 | `CORS_ORIGINS` | — | extra origins allowed credentialed requests, for the extension |
 | `SCREENSHOT_PROVIDER_URL` | — | provider template; see below |
 | `SCREENSHOT_API_KEY` | — | sent as `{key}` or as a bearer token |
+| `DISABLE_SCREENSHOTS` | `false` | turn screenshot capture off entirely, provider and Chromium alike |
+| `CHROMIUM_PATH` | — | override where the headless browser binary is found; unset searches the usual names on `PATH` |
 | `ENRICH_TIMEOUT` | `15s` | per-fetch timeout for background metadata |
 | `ENRICH_ALLOW_PRIVATE` | `false` | allow outbound fetches — enrichment and federation alike — to private addresses |
 | `AP_USERNAME` | `bookmarks` | local part of the fediverse handle; the domain comes from `BASE_URL` |
@@ -460,9 +467,25 @@ nobody is reading costs almost nothing.
 
 ### Screenshots
 
-`SCREENSHOT_PROVIDER_URL` is a template. `{url}` is replaced with the
-percent-encoded bookmark URL, `{url_raw}` with the URL as it is, and `{key}`
-with `SCREENSHOT_API_KEY`. A template with no placeholder has the bookmark URL
+By default, every bookmark is rendered in a real, headless Chromium and a
+screenshot of its viewport is saved — the same browser engine a person would
+actually see the page in, no third-party account or API key required. This is
+why the container image ships Chromium rather than being a bare `scratch`
+binary, and why the Fly machine in `fly.toml` asks for more memory than the
+Go binary alone would need.
+
+The browser never fetches a bookmark's URL directly: it is pointed at a small
+local proxy (`src/server/internal/safehttp/proxy.go`) that enforces the same
+no-private-addresses guard as every other outbound fetch Wonky makes, since a
+full browser does its own networking and cannot simply be handed a Go
+`DialContext`. `ENRICH_ALLOW_PRIVATE` governs this the same way it governs
+enrichment's ordinary fetches.
+
+Set `SCREENSHOT_PROVIDER_URL` to use an external provider instead — useful if
+you would rather not run a browser at all, for example on a very small
+machine. It is a template: `{url}` is replaced with the percent-encoded
+bookmark URL, `{url_raw}` with the URL as it is, and `{key}` with
+`SCREENSHOT_API_KEY`. A template with no placeholder has the bookmark URL
 appended as a trailing path segment, which is the shape thum.io and similar
 services use:
 
@@ -471,9 +494,21 @@ SCREENSHOT_PROVIDER_URL=https://image.thum.io/get/width/1200
 SCREENSHOT_PROVIDER_URL='https://api.screenshotone.com/take?access_key={key}&url={url}'
 ```
 
+Set `DISABLE_SCREENSHOTS=true` to turn capture off altogether, Chromium and
+any provider alike — bookmarks save and federate normally, just without a
+thumbnail.
+
+Today every bookmark is captured the same way, whatever it links to. The
+capturer is chosen by the bookmark's URL (`selectCapturer` in
+`src/server/internal/enrich/enrich.go`), which is deliberately where a future
+per-site strategy would hang — embedding a YouTube player instead of
+screenshotting it, reading a Mastodon post through its own API, and so on —
+without touching anything that calls it.
+
 Images are cached under `MEDIA_DIR` and served at `/media/{id}.webp`. The path
 is fixed by the contract; the response carries whatever content type the
-provider actually returned.
+capture actually produced (`image/png` for Chromium's own captures, whatever
+an external provider returned for those).
 
 ## Notes are Markdown
 

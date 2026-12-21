@@ -125,6 +125,7 @@ func TestEnrichmentKeepsSubmittedMetadata(t *testing.T) {
 		MediaDir:           filepath.Join(dir, "media"),
 		EnrichTimeout:      3 * time.Second,
 		EnrichAllowPrivate: true,
+		DisableScreenshots: true,
 		Version:            "test",
 	}
 
@@ -221,6 +222,7 @@ func TestEnrichmentStoresAuthorDateAndArticle(t *testing.T) {
 		MediaDir:           filepath.Join(dir, "media"),
 		EnrichTimeout:      10 * time.Second,
 		EnrichAllowPrivate: true,
+		DisableScreenshots: true,
 		Version:            "test",
 	}
 
@@ -456,6 +458,7 @@ func enrichOne(t *testing.T, pageURL string) map[string]any {
 		MediaDir:           filepath.Join(dir, "media"),
 		EnrichTimeout:      10 * time.Second,
 		EnrichAllowPrivate: true,
+		DisableScreenshots: true,
 		Version:            "test",
 	}
 	st, err := store.Open(t.Context(), filepath.Join(dir, "test.db"))
@@ -511,7 +514,7 @@ func TestEnrichmentFetchesFaviconOncePerSite(t *testing.T) {
 	dir := t.TempDir()
 	cfg := &config.Config{
 		BaseURL: "http://wonky.test", MediaDir: filepath.Join(dir, "media"),
-		EnrichTimeout: 10 * time.Second, EnrichAllowPrivate: true, Version: "test",
+		EnrichTimeout: 10 * time.Second, EnrichAllowPrivate: true, DisableScreenshots: true, Version: "test",
 	}
 	st, err := store.Open(t.Context(), filepath.Join(dir, "test.db"))
 	if err != nil {
@@ -598,7 +601,7 @@ func TestEnrichmentRefusesAFaviconThatIsNotAnImage(t *testing.T) {
 	dir := t.TempDir()
 	cfg := &config.Config{
 		BaseURL: "http://wonky.test", MediaDir: filepath.Join(dir, "media"),
-		EnrichTimeout: 10 * time.Second, EnrichAllowPrivate: true, Version: "test",
+		EnrichTimeout: 10 * time.Second, EnrichAllowPrivate: true, DisableScreenshots: true, Version: "test",
 	}
 	st, err := store.Open(t.Context(), filepath.Join(dir, "test.db"))
 	if err != nil {
