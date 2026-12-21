@@ -3,7 +3,26 @@ package enrich
 import (
 	"strings"
 	"testing"
+
+	"golang.org/x/net/html"
 )
+
+// headInfo parses doc and scans its <head> the way extract() does before
+// running article extraction: scanHead's result, clamped the same way. These
+// tests want exactly that fallback behaviour, not the full extraction
+// pipeline, so there is no production function left to call directly for it.
+func headInfo(t *testing.T, doc string) PageInfo {
+	t.Helper()
+	parsed, err := html.Parse(strings.NewReader(doc))
+	if err != nil {
+		t.Fatalf("parsing: %v", err)
+	}
+	info := scanHead(parsed)
+	info.Title = collapse(info.Title, 300)
+	info.Description = collapse(info.Description, 1000)
+	info.Author = collapse(info.Author, 200)
+	return info
+}
 
 func TestParseHeadPrefersOpenGraph(t *testing.T) {
 	doc := `<!doctype html><html><head>
@@ -13,10 +32,7 @@ func TestParseHeadPrefersOpenGraph(t *testing.T) {
 	  <meta property="og:description" content="Social   description">
 	</head><body><title>ignored</title></body></html>`
 
-	info, err := parseHead(strings.NewReader(doc))
-	if err != nil {
-		t.Fatalf("parsing: %v", err)
-	}
+	info := headInfo(t, doc)
 	if info.Title != "Social title" {
 		t.Errorf("title = %q, want the og:title", info.Title)
 	}
@@ -29,10 +45,7 @@ func TestParseHeadFallsBackToPlainTags(t *testing.T) {
 	doc := `<html><head><title>  Just a title  </title>
 	  <meta name="description" content="Just a description"></head><body></body></html>`
 
-	info, err := parseHead(strings.NewReader(doc))
-	if err != nil {
-		t.Fatalf("parsing: %v", err)
-	}
+	info := headInfo(t, doc)
 	if info.Title != "Just a title" {
 		t.Errorf("title = %q, want it trimmed", info.Title)
 	}
@@ -42,10 +55,7 @@ func TestParseHeadFallsBackToPlainTags(t *testing.T) {
 }
 
 func TestParseHeadHandlesNothingUseful(t *testing.T) {
-	info, err := parseHead(strings.NewReader(`<html><body><p>hello</p></body></html>`))
-	if err != nil {
-		t.Fatalf("parsing: %v", err)
-	}
+	info := headInfo(t, `<html><body><p>hello</p></body></html>`)
 	if info.Title != "" || info.Description != "" {
 		t.Errorf("got %+v, want empty fields", info)
 	}
@@ -53,10 +63,7 @@ func TestParseHeadHandlesNothingUseful(t *testing.T) {
 
 func TestParseHeadTruncatesVeryLongText(t *testing.T) {
 	long := strings.Repeat("a", 2000)
-	info, err := parseHead(strings.NewReader(`<html><head><title>` + long + `</title></head>`))
-	if err != nil {
-		t.Fatalf("parsing: %v", err)
-	}
+	info := headInfo(t, `<html><head><title>`+long+`</title></head>`)
 	if len([]rune(info.Title)) > 310 {
 		t.Errorf("title is %d runes, want it truncated", len([]rune(info.Title)))
 	}

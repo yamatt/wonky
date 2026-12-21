@@ -262,20 +262,6 @@ func extract(r io.Reader, pageURL *url.URL) (PageInfo, error) {
 	return info, nil
 }
 
-// parseHead pulls the descriptive <meta> tags out of a document. It is the
-// fallback path for anything article extraction could not determine.
-func parseHead(r io.Reader) (PageInfo, error) {
-	doc, err := html.Parse(r)
-	if err != nil {
-		return PageInfo{}, fmt.Errorf("parsing document: %w", err)
-	}
-	info := scanHead(doc)
-	info.Title = collapse(info.Title, 300)
-	info.Description = collapse(info.Description, 1000)
-	info.Author = collapse(info.Author, 200)
-	return info, nil
-}
-
 // scanHead walks a parsed document for <title> and the descriptive <meta>
 // tags, preferring OpenGraph over the plain ones.
 func scanHead(doc *html.Node) PageInfo {
