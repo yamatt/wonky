@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - "src/**"
+      - "fly.toml"
       - "Dockerfile"
       - "go.mod"
       - "go.sum"
