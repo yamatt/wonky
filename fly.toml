@@ -44,6 +44,6 @@ path = '/health'
 
 [[vm]]
 size = 'shared-cpu-1x'
-memory = '1024mb'
+memory = '512mb'
 cpu_kind = 'shared'
 cpus = 1

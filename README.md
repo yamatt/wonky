@@ -386,10 +386,15 @@ used by the deploy workflow.
 
 [`fly.toml`](fly.toml) describes a single machine with one volume for the
 database and the screenshot cache. SQLite lives on that volume, so the app must
-not scale past one machine; `max_machines_running` enforces it. Its `[[vm]]`
-memory (1024 MB) is sized for running headless Chromium alongside the Go
-binary; lower it if `DISABLE_SCREENSHOTS=true` or `SCREENSHOT_PROVIDER_URL`
-means Chromium is never actually launched.
+not scale past one machine; `max_machines_running` enforces it.
+
+Its `[[vm]]` memory (512 MB) is tight once headless Chromium actually
+launches — measured at roughly 350 MB on its own for a single ordinary page
+— and a heavier page could push the whole machine past it, which Fly deals
+with by restarting it rather than gracefully failing just the capture. Raise
+it (1024 MB has comfortable headroom) if that turns out to happen in
+practice; set `DISABLE_SCREENSHOTS=true` or `SCREENSHOT_PROVIDER_URL` instead
+if you'd rather not run Chromium at all.
 
 ```sh
 fly launch --no-deploy --copy-config --name my-bookmarks
