@@ -13,7 +13,6 @@ DB_PATH = '/data/wonky.db'
 LISTEN_ADDR = ':8080'
 MEDIA_DIR = '/data/media'
 SITE_TITLE = 'Wonky'
-SCREENSHOT_PROVIDER_URL = 'https://image.thum.io/get/width/1200'
 
 [[mounts]]
 source = 'wonky_data'
