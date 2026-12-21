@@ -22,19 +22,55 @@ import (
 // a URL from outside cannot be used to probe the network the instance runs on.
 // The check sits on the dialer rather than on the hostname so DNS results are
 // covered too: a public name resolving to 127.0.0.1 is caught here.
+//
+// That means resolving the name ourselves. net.Dialer.DialContext would
+// otherwise do its own resolution internally, after this check has already
+// passed judgement on nothing: addr for a URL like http://example.com/ is the
+// unresolved host "example.com", which net.ParseIP cannot classify, so a
+// check keyed on ParseIP alone is only ever exercised by a URL that already
+// spells out a literal IP address — exactly the one case an attacker has no
+// reason to use, since any hostname they control resolves wherever they say.
+// Resolving here and dialing the specific address that was checked (rather
+// than handing the hostname back to the dialer to resolve a second time)
+// also closes the gap a second DNS answer could open between the check and
+// the connection — the rebinding this guard exists to stop.
 func Dialer(allowPrivate bool, timeout time.Duration) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	d := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if !allowPrivate {
-			host, _, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			if ip := net.ParseIP(host); ip != nil && !IsPublic(ip) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		if allowPrivate {
+			return d.DialContext(ctx, network, addr)
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			if !IsPublic(ip) {
 				return nil, fmt.Errorf("refusing to connect to non-public address %s", ip)
 			}
+			return d.DialContext(ctx, network, addr)
 		}
-		return d.DialContext(ctx, network, addr)
+
+		addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		var lastErr error
+		for _, a := range addrs {
+			if !IsPublic(a.IP) {
+				lastErr = fmt.Errorf("refusing to connect to %s: resolves to non-public address %s", host, a.IP)
+				continue
+			}
+			conn, err := d.DialContext(ctx, network, net.JoinHostPort(a.IP.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+		}
+		if lastErr == nil {
+			lastErr = fmt.Errorf("no addresses found for %s", host)
+		}
+		return nil, lastErr
 	}
 }
 

@@ -57,6 +57,35 @@ func TestClientRefusesLoopback(t *testing.T) {
 	resp.Body.Close()
 }
 
+// TestClientRefusesLoopbackByHostname guards against the bypass the literal
+// httptest.Server URL above can't catch: it happens to be a literal IP, so it
+// exercises only the ParseIP branch. A hostname that resolves to a loopback
+// address — the shape a real DNS-rebinding attack takes — must be refused by
+// the resolution branch just as surely.
+func TestClientRefusesLoopbackByHostname(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("could not read the test server's port: %v", err)
+	}
+	// localhost resolves via the system resolver/hosts file, not the network,
+	// so this needs no DNS of its own to exercise the hostname-resolution path.
+	url := "http://localhost:" + port + "/"
+
+	if _, err := Client(false, 2*time.Second, 3).Get(url); err == nil {
+		t.Fatal("a hostname resolving to loopback was reachable with the guard on")
+	}
+	resp, err := Client(true, 2*time.Second, 3).Get(url)
+	if err != nil {
+		t.Fatalf("loopback-by-hostname was refused even with the guard off: %v", err)
+	}
+	resp.Body.Close()
+}
+
 func mustIP(t *testing.T, s string) net.IP {
 	t.Helper()
 	ip := net.ParseIP(s)
