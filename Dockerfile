@@ -66,6 +66,11 @@ RUN CGO_ENABLED=0 GOFLAGS=-trimpath go build \
 #    instance's own network.
 FROM alpine:3.22
 
+# Versions are deliberately not pinned here: alpine:3.22 is itself a pin, to
+# one release's package repository, and Dependabot bumps it. Pinning exact
+# package versions on top of that would only stop a patched Chromium or
+# ca-certificates from reaching this image on the next base image bump.
+# hadolint ignore=DL3018
 RUN apk add --no-cache ca-certificates tini chromium ttf-freefont
 
 COPY --from=build /out/wonky /usr/local/bin/wonky

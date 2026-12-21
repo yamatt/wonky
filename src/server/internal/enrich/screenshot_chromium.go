@@ -73,6 +73,10 @@ func (c *chromiumCapturer) start() error {
 			chromedp.NoSandbox,
 			chromedp.WindowSize(viewportWidth, viewportHeight),
 			chromedp.ProxyServer("http://"+proxy.Addr()),
+			// chromedp's own default (30s) is tight for a loaded CI runner,
+			// especially under the race detector; this only bounds the
+			// one-time browser launch, not any later capture.
+			chromedp.StartTimeout(60*time.Second),
 			// Chromium bypasses the proxy for "localhost", 127.0.0.1 and ::1
 			// by default — precisely the addresses this guard exists to
 			// refuse — so that default has to be turned off explicitly for
