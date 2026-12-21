@@ -1,0 +1,204 @@
+import { flushSync, mount, unmount } from "svelte";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Bookmark } from "../api/client";
+import { RequestFailed } from "../api/client";
+import BookmarkCard from "./BookmarkCard.svelte";
+
+const { updateBookmark, deleteBookmark } = vi.hoisted(() => ({
+  updateBookmark: vi.fn(),
+  deleteBookmark: vi.fn(),
+}));
+vi.mock("../api/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/client")>()),
+  updateBookmark,
+  deleteBookmark,
+}));
+
+function bookmark(overrides: Partial<Bookmark> = {}): Bookmark {
+  return {
+    id: "abc123def456",
+    url: "https://example.com/article",
+    notes: "",
+    tags: ["go", "svelte"],
+    metadata: {},
+    created_at: "2026-01-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+let target: HTMLDivElement;
+let instance: ReturnType<typeof mount> | undefined;
+
+function render(props: {
+  bookmark: Bookmark;
+  editable?: boolean;
+  onchanged?: (b: Bookmark) => void;
+  onremoved?: (id: string) => void;
+  onfilter?: (tag: string) => void;
+}) {
+  target = document.createElement("div");
+  document.body.appendChild(target);
+  instance = mount(BookmarkCard, {
+    target,
+    props: {
+      editable: true,
+      onchanged: () => {},
+      onremoved: () => {},
+      onfilter: () => {},
+      ...props,
+    },
+  });
+  flushSync();
+  return target;
+}
+
+function click(el: Element | null) {
+  if (!el) throw new Error("nothing to click");
+  el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  flushSync();
+}
+
+function buttonWithText(root: HTMLElement, text: string): HTMLButtonElement | null {
+  return [...root.querySelectorAll("button")].find((b) => b.textContent?.trim() === text) ?? null;
+}
+
+afterEach(() => {
+  if (instance) unmount(instance);
+  target?.remove();
+  updateBookmark.mockReset();
+  deleteBookmark.mockReset();
+});
+
+describe("BookmarkCard", () => {
+  it("shows the title, domain and tags", () => {
+    const root = render({
+      bookmark: bookmark({ metadata: { title: "A Great Article" } }),
+    });
+    expect(root.textContent).toContain("A Great Article");
+    expect(root.textContent).toContain("example.com");
+    expect(root.textContent).toContain("go");
+    expect(root.textContent).toContain("svelte");
+  });
+
+  it("falls back to the domain when there is no title", () => {
+    const root = render({ bookmark: bookmark({ metadata: {} }) });
+    expect(buttonWithText(root, "")).toBeNull();
+    expect(root.querySelector("h2")?.textContent?.trim()).toBe("example.com");
+  });
+
+  it("hides edit and delete controls when not editable", () => {
+    const root = render({ bookmark: bookmark(), editable: false });
+    expect(buttonWithText(root, "Edit")).toBeNull();
+    expect(buttonWithText(root, "Delete")).toBeNull();
+  });
+
+  describe("editing", () => {
+    it("saves the edited title, notes and tags, and calls onchanged", async () => {
+      const saved = bookmark({ metadata: { title: "Updated" } });
+      updateBookmark.mockResolvedValue(saved);
+      const onchanged = vi.fn();
+      const root = render({ bookmark: bookmark({ metadata: { title: "Original" } }), onchanged });
+
+      click(buttonWithText(root, "Edit"));
+      const titleInput = root.querySelector<HTMLInputElement>("input[id^='title-']");
+      expect(titleInput?.value).toBe("Original");
+
+      titleInput!.value = "Updated";
+      titleInput!.dispatchEvent(new Event("input", { bubbles: true }));
+      flushSync();
+
+      click(buttonWithText(root, "Save"));
+      await vi.waitFor(() => expect(updateBookmark).toHaveBeenCalled());
+
+      expect(updateBookmark).toHaveBeenCalledWith(
+        "abc123def456",
+        expect.objectContaining({ title: "Updated" }),
+      );
+      await vi.waitFor(() => expect(onchanged).toHaveBeenCalledWith(saved));
+      // A successful save closes the editor.
+      await vi.waitFor(() => expect(root.querySelector(".editor")).toBeNull());
+    });
+
+    it("shows the server's detail message on a failed save, and keeps the editor open", async () => {
+      updateBookmark.mockRejectedValue(
+        new RequestFailed(422, { error: "invalid", detail: "title is too long" }),
+      );
+      const root = render({ bookmark: bookmark() });
+
+      click(buttonWithText(root, "Edit"));
+      click(buttonWithText(root, "Save"));
+
+      await vi.waitFor(() => expect(root.querySelector('[role="alert"]')).not.toBeNull());
+      expect(root.querySelector('[role="alert"]')?.textContent).toBe("title is too long");
+      expect(root.querySelector(".editor")).not.toBeNull();
+    });
+
+    it("falls back to a generic message when the failure is not a RequestFailed", async () => {
+      updateBookmark.mockRejectedValue(new TypeError("network down"));
+      const root = render({ bookmark: bookmark() });
+
+      click(buttonWithText(root, "Edit"));
+      click(buttonWithText(root, "Save"));
+
+      await vi.waitFor(() => expect(root.querySelector('[role="alert"]')).not.toBeNull());
+      expect(root.querySelector('[role="alert"]')?.textContent).toBe("Could not reach the server.");
+    });
+
+    it("cancels without saving", () => {
+      const root = render({ bookmark: bookmark() });
+      click(buttonWithText(root, "Edit"));
+      click(buttonWithText(root, "Cancel"));
+      expect(root.querySelector(".editor")).toBeNull();
+      expect(updateBookmark).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("deleting", () => {
+    it("asks for confirmation before deleting", () => {
+      const root = render({ bookmark: bookmark() });
+      click(buttonWithText(root, "Delete"));
+      expect(root.textContent).toContain("Delete this bookmark?");
+      expect(deleteBookmark).not.toHaveBeenCalled();
+    });
+
+    it("deletes and calls onremoved once confirmed", async () => {
+      deleteBookmark.mockResolvedValue(undefined);
+      const onremoved = vi.fn();
+      const root = render({ bookmark: bookmark(), onremoved });
+
+      click(buttonWithText(root, "Delete"));
+      click(buttonWithText(root, "Delete"));
+
+      await vi.waitFor(() => expect(onremoved).toHaveBeenCalledWith("abc123def456"));
+    });
+
+    it("keeping cancels the confirmation", () => {
+      const root = render({ bookmark: bookmark() });
+      click(buttonWithText(root, "Delete"));
+      click(buttonWithText(root, "Keep"));
+      expect(root.textContent).not.toContain("Delete this bookmark?");
+      expect(deleteBookmark).not.toHaveBeenCalled();
+    });
+
+    it("shows an error and drops back out of the confirmation on failure", async () => {
+      deleteBookmark.mockRejectedValue(
+        new RequestFailed(500, { error: "could not delete the bookmark" }),
+      );
+      const root = render({ bookmark: bookmark() });
+
+      click(buttonWithText(root, "Delete"));
+      click(buttonWithText(root, "Delete"));
+
+      await vi.waitFor(() => expect(root.querySelector('[role="alert"]')).not.toBeNull());
+      expect(root.querySelector('[role="alert"]')?.textContent).toBe("could not delete the bookmark");
+      expect(root.textContent).not.toContain("Delete this bookmark?");
+    });
+  });
+
+  it("calls onfilter when a tag chip is clicked", () => {
+    const onfilter = vi.fn();
+    const root = render({ bookmark: bookmark({ tags: ["read-later"] }), onfilter });
+    click(buttonWithText(root, "read-later"));
+    expect(onfilter).toHaveBeenCalledWith("read-later");
+  });
+});
