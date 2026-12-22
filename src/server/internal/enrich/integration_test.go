@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -108,6 +109,88 @@ func TestEnrichmentFillsTitleAndScreenshot(t *testing.T) {
 		t.Errorf("screenshot was not cached at %s: %v", saved, err)
 	} else if string(data) != "fake image bytes" {
 		t.Errorf("cached screenshot = %q", data)
+	}
+}
+
+// TestEnrichmentSavesTextBeforeTheScreenshot holds the screenshot open to
+// check that the text and favicon do not wait for it, and that an
+// edit made in the meantime survives the screenshot being recorded.
+func TestEnrichmentSavesTextBeforeTheScreenshot(t *testing.T) {
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/favicon.ico" {
+			w.Header().Set("Content-Type", "image/png")
+			w.Write([]byte("\x89PNG\r\n\x1a\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		io.WriteString(w, `<html><head><title>A fetched title</title></head><body>hi</body></html>`)
+	}))
+	defer page.Close()
+
+	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	shots := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		w.Header().Set("Content-Type", "image/webp")
+		w.Write([]byte("fake image bytes"))
+	}))
+	defer shots.Close()
+
+	dir := t.TempDir()
+	cfg := &config.Config{
+		BaseURL:               "http://wonky.test",
+		MediaDir:              filepath.Join(dir, "media"),
+		EnrichTimeout:         20 * time.Second,
+		EnrichAllowPrivate:    true,
+		ScreenshotProviderURL: shots.URL + "/shot?url={url}",
+		Version:               "test",
+	}
+
+	st, err := store.Open(t.Context(), filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatalf("opening store: %v", err)
+	}
+	defer st.Close()
+
+	e := New(cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e.Start(t.Context(), 1)
+	defer e.Stop()
+	// Runs before Stop and Close, which would otherwise wait on the handler.
+	defer releaseOnce()
+
+	id := store.IDForURL(page.URL)
+	if _, _, err := st.Upsert(t.Context(), store.Bookmark{
+		ID: id, URL: page.URL, Metadata: json.RawMessage(`{}`), CreatedAt: time.Now().UTC(),
+	}, func(existing json.RawMessage) (json.RawMessage, error) { return existing, nil }); err != nil {
+		t.Fatalf("saving bookmark: %v", err)
+	}
+
+	e.Enqueue(id, false)
+
+	meta := waitForMetadata(t, st, id, func(m map[string]any) bool { return m["title"] != nil })
+	if meta["title"] != "A fetched title" {
+		t.Errorf("title = %v, want the one from the page", meta["title"])
+	}
+	if meta["favicon_path"] == nil {
+		t.Error("the favicon was not saved along with the text")
+	}
+	if meta["screenshot_path"] != nil {
+		t.Errorf("screenshot_path = %v before the screenshot was taken", meta["screenshot_path"])
+	}
+
+	meta["title"] = "Edited meanwhile"
+	edited, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatalf("encoding metadata: %v", err)
+	}
+	if _, err := st.UpdateMetadata(t.Context(), id, edited); err != nil {
+		t.Fatalf("editing bookmark: %v", err)
+	}
+
+	releaseOnce()
+	meta = waitForMetadata(t, st, id, func(m map[string]any) bool { return m["screenshot_path"] != nil })
+	if meta["title"] != "Edited meanwhile" {
+		t.Errorf("title = %v, want the edit to survive the screenshot", meta["title"])
 	}
 }
 

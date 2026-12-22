@@ -146,11 +146,34 @@ func (e *Enricher) Enqueue(id string, announce bool) {
 	}
 }
 
-// run enriches one bookmark, writing back whatever it managed to learn, and
-// broadcasts it if it was newly created.
+// storeTimeout bounds the database work done once the fetching is over.
+const storeTimeout = 10 * time.Second
+
+// run enriches one bookmark and broadcasts it if it was newly created.
+//
+// It works in two stages, each saved as soon as it is done: first the
+// text and favicon, then the screenshot. The last needs a whole browser,
+// which can be slow to start or take the process down with it, and neither
+// should cost a bookmark the details that were already in hand.
 func (e *Enricher) run(ctx context.Context, j job) {
-	id := j.id
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*e.cfg.EnrichTimeout+10*time.Second)
+	// A job that has begun is finished even if the workers are being stopped.
+	ctx = context.WithoutCancel(ctx)
+
+	if b, ok := e.enrichText(ctx, j.id); ok {
+		e.enrichScreenshot(ctx, b)
+	}
+
+	// Announced whether or not anything was learned: a page with no metadata
+	// to scrape, or one that could not be reached at all, is still a bookmark
+	// its followers should see.
+	e.announce(ctx, j)
+}
+
+// enrichText fills in and saves everything that can be read from the page
+// itself. It reports false when the bookmark could not be read, in which case
+// there is nothing more to do for it.
+func (e *Enricher) enrichText(ctx context.Context, id string) (store.Bookmark, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 2*e.cfg.EnrichTimeout+10*time.Second)
 	defer cancel()
 
 	b, err := e.store.Get(ctx, id)
@@ -158,14 +181,10 @@ func (e *Enricher) run(ctx context.Context, j job) {
 		if !errors.Is(err, store.ErrNotFound) {
 			e.log.Error("enrichment could not read bookmark", "id", id, "error", err)
 		}
-		return
+		return store.Bookmark{}, false
 	}
 
-	var meta map[string]any
-	if err := json.Unmarshal(b.Metadata, &meta); err != nil || meta == nil {
-		meta = map[string]any{}
-	}
-
+	meta := decodeMetadata(b)
 	changed := false
 
 	// Submitted metadata wins: the extension and the add form know better than
@@ -250,35 +269,71 @@ func (e *Enricher) run(ctx context.Context, j job) {
 		}
 	}
 
-	if e.cfg.ScreenshotsEnabled() && emptyField(meta, "screenshot_path") {
-		path, err := e.captureScreenshot(ctx, b.ID, b.URL)
-		if err != nil {
-			e.log.Info("could not capture screenshot", "id", id, "url", b.URL, "error", err)
-		} else {
-			meta["screenshot_path"] = path
-			changed = true
-		}
-	}
-
 	if changed {
-		encoded, err := json.Marshal(meta)
-		if err != nil {
-			e.log.Error("could not encode enriched metadata", "id", id, "error", err)
-			return
-		}
-		if _, err := e.store.UpdateMetadata(ctx, id, encoded); err != nil {
-			if !errors.Is(err, store.ErrNotFound) {
-				e.log.Error("could not save enriched metadata", "id", id, "error", err)
-			}
-			return
-		}
-		e.log.Debug("bookmark enriched", "id", id)
+		e.saveMetadata(ctx, id, meta)
+	}
+	return b, true
+}
+
+// enrichScreenshot captures and saves a bookmark's screenshot, unless it has
+// one already.
+func (e *Enricher) enrichScreenshot(ctx context.Context, b store.Bookmark) {
+	if !e.cfg.ScreenshotsEnabled() || !emptyField(decodeMetadata(b), "screenshot_path") {
+		return
 	}
 
-	// Announced whether or not anything was learned: a page with no metadata
-	// to scrape, or one that could not be reached at all, is still a bookmark
-	// its followers should see.
-	e.announce(ctx, j)
+	captureCtx, cancelCapture := context.WithTimeout(ctx, 2*e.cfg.EnrichTimeout+10*time.Second)
+	defer cancelCapture()
+	path, err := e.captureScreenshot(captureCtx, b.ID, b.URL)
+	if err != nil {
+		e.log.Info("could not capture screenshot", "id", b.ID, "url", b.URL, "error", err)
+		return
+	}
+
+	// Timed separately, so a capture that used up its allowance can still be
+	// recorded.
+	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
+	defer cancel()
+
+	// Read again rather than reusing the earlier copy: the capture took a
+	// while, and the bookmark may have been edited or deleted meanwhile.
+	fresh, err := e.store.Get(ctx, b.ID)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			e.log.Error("could not read bookmark to save its screenshot", "id", b.ID, "error", err)
+		}
+		return
+	}
+	meta := decodeMetadata(fresh)
+	meta["screenshot_path"] = path
+	e.saveMetadata(ctx, b.ID, meta)
+}
+
+// decodeMetadata reads a bookmark's metadata document, treating an unusable
+// one as empty.
+func decodeMetadata(b store.Bookmark) map[string]any {
+	var meta map[string]any
+	if err := json.Unmarshal(b.Metadata, &meta); err != nil || meta == nil {
+		return map[string]any{}
+	}
+	return meta
+}
+
+// saveMetadata writes a bookmark's metadata document back, logging a failure.
+// A bookmark deleted in the meantime is not one.
+func (e *Enricher) saveMetadata(ctx context.Context, id string, meta map[string]any) {
+	encoded, err := json.Marshal(meta)
+	if err != nil {
+		e.log.Error("could not encode enriched metadata", "id", id, "error", err)
+		return
+	}
+	if _, err := e.store.UpdateMetadata(ctx, id, encoded); err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			e.log.Error("could not save enriched metadata", "id", id, "error", err)
+		}
+		return
+	}
+	e.log.Debug("bookmark enriched", "id", id)
 }
 
 // announce broadcasts a newly created bookmark, re-reading it so the activity
@@ -288,6 +343,8 @@ func (e *Enricher) announce(ctx context.Context, j job) {
 	if !j.announce || e.announcer == nil {
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
+	defer cancel()
 	b, err := e.store.Get(ctx, j.id)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
