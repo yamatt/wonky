@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -38,6 +39,10 @@ const excerptBytes = 1000
 // away navigation and boilerplate by this point, so this is a guard against
 // pathological documents rather than a normal trim.
 const maxTextBytes = 1 << 20 // 1 MiB
+
+// maxFeedURLBytes is the longest feed address worth keeping. It is returned
+// with every bookmark in a listing, so a page does not get to make it huge.
+const maxFeedURLBytes = 2048
 
 // nonAuthors are link texts that extraction mistakes for a byline.
 //
@@ -96,9 +101,13 @@ type PageInfo struct {
 	// the page declares none, in which case the site's /favicon.ico is worth
 	// trying: plenty of sites still rely on that convention alone.
 	IconURL string
+	// FeedURL is the RSS or Atom feed the page declares, resolved against the
+	// document. Empty when it declares none; unlike an icon, there is no
+	// conventional address worth guessing at.
+	FeedURL string
 
 	// baseHref is whatever <base href> the document declared, used to resolve
-	// IconURL. Not exported: callers want the resolved address, not the
+	// IconURL and FeedURL. Not exported: callers want the resolved address, not the
 	// ingredients.
 	baseHref string
 }
@@ -258,6 +267,10 @@ func extract(r io.Reader, pageURL *url.URL) (PageInfo, error) {
 	info.Description = collapse(info.Description, 1000)
 	info.Author = collapse(info.Author, 200)
 	info.IconURL = resolveIcon(head.IconURL, head.baseHref, pageURL)
+	info.FeedURL = resolveHref(head.FeedURL, head.baseHref, pageURL)
+	if len(info.FeedURL) > maxFeedURLBytes {
+		info.FeedURL = ""
+	}
 	info.Text = trimText(info.Text, maxTextBytes)
 	return info, nil
 }
@@ -293,7 +306,7 @@ func scanHead(doc *html.Node) PageInfo {
 				}
 			case "link":
 				var rel, href string
-				var sizes string
+				var sizes, mediaType string
 				for _, a := range n.Attr {
 					switch strings.ToLower(a.Key) {
 					case "rel":
@@ -302,7 +315,14 @@ func scanHead(doc *html.Node) PageInfo {
 						href = a.Val
 					case "sizes":
 						sizes = strings.ToLower(a.Val)
+					case "type":
+						mediaType = a.Val
 					}
+				}
+				// The first feed declared wins: a site listing several puts
+				// its main one ahead of the likes of a comments feed.
+				if info.FeedURL == "" && isFeedLink(rel, mediaType) {
+					info.FeedURL = strings.TrimSpace(href)
 				}
 				// rel is a space-separated token list: "shortcut icon" is one
 				// value with two tokens, not a rel of "shortcut".
@@ -383,6 +403,42 @@ func scanHead(doc *html.Node) PageInfo {
 	return info
 }
 
+// isFeedLink reports whether a <link> with these attributes declares an RSS or
+// Atom feed. rel="alternate" alone is not enough: it also marks translations.
+func isFeedLink(rel, mediaType string) bool {
+	if !slices.Contains(strings.Fields(rel), "alternate") {
+		return false
+	}
+	// The type may carry parameters, such as a charset.
+	mediaType, _, _ = strings.Cut(mediaType, ";")
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "application/rss+xml", "application/atom+xml":
+		return true
+	}
+	return false
+}
+
+// resolveHref turns a reference found in a document into an absolute http(s)
+// URL, or "" if it is missing or is anything else — a data: or javascript:
+// URL, say.
+func resolveHref(href, baseHref string, pageURL *url.URL) string {
+	href = strings.TrimSpace(href)
+	if pageURL == nil || href == "" {
+		return ""
+	}
+	base := pageURL
+	if baseHref != "" {
+		if u, err := base.Parse(baseHref); err == nil {
+			base = u
+		}
+	}
+	u, err := base.Parse(href)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ""
+	}
+	return u.String()
+}
+
 // resolveIcon turns a declared icon reference into an absolute http(s) URL.
 //
 // A missing or unusable one falls back to /favicon.ico at the page's own
@@ -394,19 +450,8 @@ func resolveIcon(href, baseHref string, pageURL *url.URL) string {
 		return ""
 	}
 
-	base := pageURL
-	if baseHref != "" {
-		if u, err := base.Parse(baseHref); err == nil {
-			base = u
-		}
-	}
-
-	if href != "" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(href)), "data:") {
-		if u, err := base.Parse(strings.TrimSpace(href)); err == nil {
-			if u.Scheme == "http" || u.Scheme == "https" {
-				return u.String()
-			}
-		}
+	if resolved := resolveHref(href, baseHref, pageURL); resolved != "" {
+		return resolved
 	}
 
 	// The conventional location, relative to the origin rather than the page.

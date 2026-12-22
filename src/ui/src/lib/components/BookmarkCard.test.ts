@@ -86,6 +86,20 @@ describe("BookmarkCard", () => {
     expect(root.querySelector("h2")?.textContent?.trim()).toBe("example.com");
   });
 
+  it("links to the site's feed when it has one", () => {
+    const root = render({
+      bookmark: bookmark({ metadata: { feed_url: "https://example.com/feed.atom" } }),
+    });
+    const link = root.querySelector(".feed a");
+    expect(link?.getAttribute("href")).toBe("https://example.com/feed.atom");
+    expect(link?.textContent).toBe("RSS");
+  });
+
+  it("shows no feed link when the page declares none", () => {
+    const root = render({ bookmark: bookmark() });
+    expect(root.querySelector(".feed")).toBeNull();
+  });
+
   it("hides edit and delete controls when not editable", () => {
     const root = render({ bookmark: bookmark(), editable: false });
     expect(buttonWithText(root, "Edit")).toBeNull();

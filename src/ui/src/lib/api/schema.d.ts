@@ -346,6 +346,12 @@ export interface components {
              *     Absent when none could be fetched.
              */
             favicon_path?: string;
+            /**
+             * Format: uri
+             * @description Absolute http(s) address of the RSS or Atom feed the page declares.
+             *     Where it declares several, the first. Absent when it declares none.
+             */
+            feed_url?: string;
             /** @description Path of a capture made by the Firefox extension, if any. */
             screenshot_path?: string;
         } & {

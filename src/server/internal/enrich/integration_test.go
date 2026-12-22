@@ -123,7 +123,8 @@ func TestEnrichmentSavesTextBeforeTheScreenshot(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		io.WriteString(w, `<html><head><title>A fetched title</title></head><body>hi</body></html>`)
+		io.WriteString(w, `<html><head><title>A fetched title</title>
+			<link rel="alternate" type="application/atom+xml" href="/feed.atom"></head><body>hi</body></html>`)
 	}))
 	defer page.Close()
 
@@ -170,6 +171,9 @@ func TestEnrichmentSavesTextBeforeTheScreenshot(t *testing.T) {
 	meta := waitForMetadata(t, st, id, func(m map[string]any) bool { return m["title"] != nil })
 	if meta["title"] != "A fetched title" {
 		t.Errorf("title = %v, want the one from the page", meta["title"])
+	}
+	if got, want := meta["feed_url"], page.URL+"/feed.atom"; got != want {
+		t.Errorf("feed_url = %v, want %q", got, want)
 	}
 	if meta["favicon_path"] == nil {
 		t.Error("the favicon was not saved along with the text")

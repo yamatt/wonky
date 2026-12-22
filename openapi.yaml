@@ -507,6 +507,12 @@ components:
             `/media/icons/a1b2c3d4e5f6.png`. Shared by every bookmark from the
             same host, since a favicon belongs to a site rather than a page.
             Absent when none could be fetched.
+        feed_url:
+          type: string
+          format: uri
+          description: |
+            Absolute http(s) address of the RSS or Atom feed the page declares.
+            Where it declares several, the first. Absent when it declares none.
         screenshot_path:
           type: string
           description: Path of a capture made by the Firefox extension, if any.

@@ -193,7 +193,8 @@ func (e *Enricher) enrichText(ctx context.Context, id string) (store.Bookmark, b
 	// describable field is still missing, text included.
 	needText := !e.hasContent(ctx, id)
 	if emptyField(meta, "title") || emptyField(meta, "description") ||
-		emptyField(meta, "author") || emptyField(meta, "published") || needText {
+		emptyField(meta, "author") || emptyField(meta, "published") ||
+		emptyField(meta, "feed_url") || needText {
 
 		info, err := e.FetchPageInfo(ctx, b.URL)
 		if err != nil {
@@ -203,6 +204,7 @@ func (e *Enricher) enrichText(ctx context.Context, id string) (store.Bookmark, b
 				"title":       info.Title,
 				"description": info.Description,
 				"author":      info.Author,
+				"feed_url":    info.FeedURL,
 			} {
 				if emptyField(meta, key) && value != "" {
 					meta[key] = value

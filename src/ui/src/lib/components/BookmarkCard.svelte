@@ -45,6 +45,7 @@
   const tags = $derived(bookmark.tags ?? []);
   const screenshot = $derived(bookmark.metadata.screenshot_path ?? "");
   const favicon = $derived(bookmark.metadata.favicon_path ?? "");
+  const feed = $derived(bookmark.metadata.feed_url ?? "");
   const readTime = $derived(readingTime(bookmark.metadata.word_count));
   const wordCountTitle = $derived(
     bookmark.metadata.word_count
@@ -138,6 +139,18 @@
              the end of this one. -->
         <span class="read-time" title={wordCountTitle}
           ><span aria-hidden="true">·</span> {readTime}</span
+        >
+      {/if}
+      {#if feed}
+        <span class="feed"
+          ><span aria-hidden="true">·</span>
+          <a
+            href={feed}
+            rel="noreferrer noopener"
+            target="_blank"
+            title={feed}
+            aria-label="RSS feed for {domainOf(bookmark.url)}">RSS</a
+          ></span
         >
       {/if}
     </p>
@@ -281,10 +294,19 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .read-time {
+  .read-time,
+  .feed {
     display: inline-flex;
     gap: 0.4rem;
     white-space: nowrap;
+  }
+
+  .feed a {
+    color: inherit;
+  }
+
+  .feed a:hover {
+    color: var(--text);
   }
 
   .favicon {

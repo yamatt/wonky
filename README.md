@@ -74,7 +74,7 @@ CREATE TABLE bookmarks (
     url        TEXT NOT NULL UNIQUE,
     metadata   TEXT NOT NULL DEFAULT '{}', -- JSON: title, description, author,
                                            -- published, excerpt, screenshot_path,
-                                           -- favicon_path
+                                           -- favicon_path, feed_url
     notes      TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL               -- ISO-8601 UTC
 );
@@ -101,9 +101,10 @@ CREATE VIRTUAL TABLE bookmark_search USING fts5 (   -- the full-text index
 The split is deliberate: **what a person types is a column, what was fetched on
 their behalf is JSON.** Notes and tags get queried, counted and (in time)
 indexed for search, so they are stored properly. Title, description, author,
-publication date, excerpt and the screenshot and favicon paths are only ever
-read back out whole, so they live in `metadata` and new ones need no
-migration — `excerpt` and `favicon_path` were both added without one.
+publication date, excerpt, feed address and the screenshot and favicon paths
+are only ever read back out whole, so they live in `metadata` and new ones need
+no migration — `excerpt`, `favicon_path` and `feed_url` were all added without
+one.
 
 Article text is the exception that earns its own table. It is fetched rather
 than typed, so by that rule it belongs in `metadata` — but the metadata
@@ -256,6 +257,17 @@ service's own origin, where the page policy's `script-src 'self'` would permit
 it to run. The per-response policy takes that permission away. The fetch itself
 goes through the same guarded client as the page, so an icon URL cannot be used
 to reach a private address.
+
+### Feeds
+
+A page that declares an RSS or Atom feed, with `<link rel="alternate">` and the
+matching `type`, gets an RSS link on its card. The address is kept as
+`metadata.feed_url`. Where a page declares several, the first is used, which is
+the main feed rather than, say, a comments one. Only what a page declares is
+used: nothing is guessed, and the feed itself is not fetched.
+
+A bookmark saved before this existed picks its feed up when its URL is saved
+again.
 
 ## Running it
 
