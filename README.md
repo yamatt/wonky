@@ -57,6 +57,7 @@ from at `/api/openapi.yaml`.
 | `GET /auth/callback` | OIDC redirect URI | public |
 | `POST /auth/logout` | clear the session cookie | public |
 | `GET /feed.xml` | RSS 2.0 feed | public |
+| `GET /bookmarks.gmi` | gemtext page, `?tag=` to filter | public |
 | `GET /media/{id}.webp` | cached screenshot | public |
 | `GET /api/openapi.yaml` | this contract | public |
 | `GET /health` | liveness and readiness | public |
@@ -169,13 +170,14 @@ description.
 different claims: one is what the page's author wrote about the page, the other
 is simply its opening words. Keeping them apart matters for three reasons.
 
-- Each consumer takes what suits it, and all three fall back to the excerpt
+- Each consumer takes what suits it, and all of them fall back to the excerpt
   when there is no description:
 
   | | shows | trimmed to |
   | --- | --- | --- |
   | card | description, else excerpt | clamped to three lines |
   | RSS `<description>` | description, else excerpt | not trimmed |
+  | gemtext page | description, else excerpt | 300 characters |
   | ActivityPub note | description, else excerpt | 200 characters |
 
   A note shares a bookmark rather than reproducing the page, and Mastodon's
@@ -293,7 +295,7 @@ set -a && source .env && set +a
 ### Developing the interface
 
 Run the Go server and Vite side by side. Vite proxies `/api`, `/auth`,
-`/media`, `/feed.xml` and `/health` to port 8080, so cookies stay same-origin
+`/media`, `/feed.xml`, `/bookmarks.gmi` and `/health` to port 8080, so cookies stay same-origin
 exactly as they do in production:
 
 ```sh
@@ -573,6 +575,27 @@ result, and both have a test for that exact string.
 Notes are written by whoever can log in, which is not a reason to trust them:
 they are read by everyone else, here and in timelines on servers that are not
 ours.
+
+## Gemtext
+
+`/bookmarks.gmi` is the most recent bookmarks, as many as the RSS feed carries,
+written in [gemtext](https://geminiprotocol.net/docs/gemtext-specification.gmi),
+the page format of the Gemini protocol. `?tag=` narrows it.
+
+It is served over HTTP only. **Wonky does not speak Gemini**: that needs a port
+of its own, and on Fly.io a dedicated IPv4 address that costs the same whether
+anyone visits or not. The page is there to be copied to a Gemini server, or read
+with a client that understands the format; a web browser will show it as plain
+text or download it.
+
+Each bookmark's link line begins with the date it was saved, so a Gemini client
+can [subscribe](https://geminiprotocol.net/docs/companion/subscription.gmi) to
+the page. A note appears as a quote with its Markdown reduced to plain text, and
+any links in it listed below, since gemtext has no links inside a sentence.
+
+Gemtext is read line by line and has no way to escape anything, so text taken
+from a page is always kept to a single line. A page's description cannot add a
+link or a heading of its own.
 
 ## Search
 
@@ -864,10 +887,11 @@ src/server/internal/api/       handlers, routing, generated server interface
 src/server/internal/auth/      Pocket ID OIDC flow, session cookie, requireAuth
 src/server/internal/config/    environment configuration
 src/server/internal/enrich/    background metadata, article text and screenshot fetching
-src/server/internal/feed/      RSS rendering
+src/server/internal/feed/      RSS and gemtext rendering
 src/server/internal/markdown/  note Markdown, rendered for the feed and the fediverse
 src/server/internal/safehttp/  the outbound-request guard both of those share
 src/server/internal/store/     SQLite schema and queries
+src/server/internal/textutil/  text trimming shared by the published formats
 src/server/internal/web/       //go:embed of the built interface
 src/ui/                        Svelte 5 + Vite interface
 src/extension/                 Firefox WebExtension (Phase 4, not built yet)

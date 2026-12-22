@@ -21,7 +21,7 @@ import (
 const (
 	defaultLimit = 50
 	maxLimit     = 200
-	// feedLimit is how many bookmarks /feed.xml carries.
+	// feedLimit is how many bookmarks /feed.xml and /bookmarks.gmi carry.
 	feedLimit = 50
 )
 
@@ -46,15 +46,9 @@ func NewServer(cfg *config.Config, st *store.Store, a *auth.Authenticator, e *en
 
 // ListBookmarks returns a page of bookmarks, newest first.
 func (s *Server) ListBookmarks(w http.ResponseWriter, r *http.Request, params ListBookmarksParams) {
-	tag := ""
-	if params.Tag != nil {
-		// Normalize the filter the same way tags are stored, so ?tag=Read+Later
-		// finds what was saved as "read-later".
-		tag = store.NormalizeTag(*params.Tag)
-		if tag == "" {
-			s.fail(w, http.StatusBadRequest, "invalid tag", "that tag contains nothing usable")
-			return
-		}
+	tag, ok := s.tagFilter(w, params.Tag)
+	if !ok {
+		return
 	}
 
 	limit, offset := defaultLimit, 0
@@ -392,6 +386,44 @@ func (s *Server) GetFeed(w http.ResponseWriter, r *http.Request) {
 	}); err != nil {
 		s.log.Error("writing feed failed", "error", err)
 	}
+}
+
+// GetGemtext renders the most recent bookmarks as a gemtext page.
+func (s *Server) GetGemtext(w http.ResponseWriter, r *http.Request, params GetGemtextParams) {
+	tag, ok := s.tagFilter(w, params.Tag)
+	if !ok {
+		return
+	}
+	items, _, err := s.store.List(r.Context(), store.ListOptions{Tag: tag, Limit: feedLimit})
+	if err != nil {
+		s.internal(w, "building gemtext page", err)
+		return
+	}
+
+	w.Header().Set("Content-Type", feed.GemtextContentType)
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	if err := feed.WriteGemtext(w, items, tag, feed.Options{
+		Title:   s.cfg.SiteTitle,
+		BaseURL: s.cfg.BaseURL,
+		Version: s.cfg.Version,
+	}); err != nil {
+		s.log.Error("writing gemtext page failed", "error", err)
+	}
+}
+
+// tagFilter reads an optional ?tag= filter, normalized the same way tags are
+// stored, so ?tag=Read+Later finds what was saved as "read-later". It reports
+// false, having answered the request, when the tag holds nothing usable.
+func (s *Server) tagFilter(w http.ResponseWriter, raw *Tag) (string, bool) {
+	if raw == nil {
+		return "", true
+	}
+	tag := store.NormalizeTag(*raw)
+	if tag == "" {
+		s.fail(w, http.StatusBadRequest, "invalid tag", "that tag contains nothing usable")
+		return "", false
+	}
+	return tag, true
 }
 
 // GetOpenapiSpec serves the contract this server was generated from.

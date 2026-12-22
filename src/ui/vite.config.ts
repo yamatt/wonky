@@ -3,7 +3,7 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 
 // The build lands in the server's web package, which the Go binary embeds.
 const backend = process.env.WONKY_BACKEND ?? "http://localhost:8080";
-const proxied = ["/api", "/auth", "/media", "/feed.xml", "/health"];
+const proxied = ["/api", "/auth", "/media", "/feed.xml", "/bookmarks.gmi", "/health"];
 
 export default defineConfig({
   plugins: [svelte()],

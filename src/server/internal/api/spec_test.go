@@ -44,6 +44,7 @@ func TestSpecCoversThePhaseOneSurface(t *testing.T) {
 		"/auth/callback":      {"GET"},
 		"/auth/logout":        {"POST"},
 		"/feed.xml":           {"GET"},
+		"/bookmarks.gmi":      {"GET"},
 		"/media/{id}.webp":    {"GET"},
 		"/api/openapi.yaml":   {"GET"},
 		"/health":             {"GET"},

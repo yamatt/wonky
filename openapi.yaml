@@ -327,6 +327,36 @@ paths:
               schema:
                 type: string
 
+  /bookmarks.gmi:
+    get:
+      tags: [system]
+      operationId: getGemtext
+      summary: The most recent bookmarks as a gemtext page
+      description: |
+        Gemtext is the page format of the Gemini protocol. This serves it over
+        HTTP, for reading with a client that understands it or for copying to a
+        Gemini server; Wonky does not speak the Gemini protocol itself.
+
+        Newest first, and limited to as many bookmarks as `/feed.xml`. Each
+        link line begins with the date the bookmark was saved, so a Gemini
+        client can subscribe to the page.
+      parameters:
+        - name: tag
+          in: query
+          description: Only bookmarks carrying this tag.
+          required: false
+          schema:
+            $ref: '#/components/schemas/Tag'
+      responses:
+        '200':
+          description: A gemtext document.
+          content:
+            text/gemini:
+              schema:
+                type: string
+        default:
+          $ref: '#/components/responses/Error'
+
   /media/icons/{site}.png:
     get:
       tags: [system]

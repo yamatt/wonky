@@ -204,6 +204,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/bookmarks.gmi": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The most recent bookmarks as a gemtext page
+         * @description Gemtext is the page format of the Gemini protocol. This serves it over
+         *     HTTP, for reading with a client that understands it or for copying to a
+         *     Gemini server; Wonky does not speak the Gemini protocol itself.
+         *
+         *     Newest first, and limited to as many bookmarks as `/feed.xml`. Each
+         *     link line begins with the date the bookmark was saved, so a Gemini
+         *     client can subscribe to the page.
+         */
+        get: operations["getGemtext"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/media/icons/{site}.png": {
         parameters: {
             query?: never;
@@ -858,6 +884,30 @@ export interface operations {
                     "application/rss+xml": string;
                 };
             };
+        };
+    };
+    getGemtext: {
+        parameters: {
+            query?: {
+                /** @description Only bookmarks carrying this tag. */
+                tag?: components["schemas"]["Tag"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A gemtext document. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/gemini": string;
+                };
+            };
+            default: components["responses"]["Error"];
         };
     };
     getFavicon: {

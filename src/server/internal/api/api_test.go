@@ -156,7 +156,7 @@ func TestReadsArePublic(t *testing.T) {
 	h := newHarness(t)
 
 	for _, path := range []string{
-		"/api/bookmarks", "/api/me", "/health", "/feed.xml",
+		"/api/bookmarks", "/api/me", "/health", "/feed.xml", "/bookmarks.gmi",
 		"/api/openapi.yaml", "/api/federation",
 	} {
 		resp := h.do(t, http.MethodGet, path, "", nil)
@@ -339,6 +339,40 @@ func TestFeedListsBookmarks(t *testing.T) {
 		if !strings.Contains(string(body), want) {
 			t.Errorf("feed does not contain %q\n%s", want, body)
 		}
+	}
+}
+
+func TestGemtextListsBookmarks(t *testing.T) {
+	h := newHarness(t)
+	cookie := h.sessionCookie(t, "owner")
+	h.do(t, http.MethodPost, "/api/bookmarks", `{"url":"https://example.com/a","title":"Alpha","tags":["read later"]}`, cookie)
+	h.do(t, http.MethodPost, "/api/bookmarks", `{"url":"https://example.com/b","title":"Beta"}`, cookie)
+
+	get := func(path string) string {
+		t.Helper()
+		resp := h.do(t, http.MethodGet, path, "", nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s returned %d, want 200", path, resp.StatusCode)
+		}
+		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/gemini") {
+			t.Errorf("content type = %q, want text/gemini", ct)
+		}
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("reading page: %v", err)
+		}
+		return string(body)
+	}
+
+	if all := get("/bookmarks.gmi"); !strings.Contains(all, "Alpha") || !strings.Contains(all, "Beta") {
+		t.Errorf("the page is missing a bookmark:\n%s", all)
+	}
+	// Normalized as the stored tag is.
+	if tagged := get("/bookmarks.gmi?tag=Read+Later"); !strings.Contains(tagged, "Alpha") || strings.Contains(tagged, "Beta") {
+		t.Errorf("?tag= did not narrow the page to the tagged bookmark:\n%s", tagged)
+	}
+	if resp := h.do(t, http.MethodGet, "/bookmarks.gmi?tag=!!!", "", nil); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("an unusable tag returned %d, want 400", resp.StatusCode)
 	}
 }
 

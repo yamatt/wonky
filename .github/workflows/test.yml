@@ -140,6 +140,7 @@ jobs:
           test -n "$ok" || { docker logs wonky; exit 1; }
           curl -fsS http://localhost:8080/api/bookmarks > /dev/null
           curl -fsS http://localhost:8080/feed.xml > /dev/null
+          curl -fsS http://localhost:8080/bookmarks.gmi > /dev/null
           curl -fsS http://localhost:8080/ | grep -q '<div id="app">'
 
           # Federation: the handle has to resolve to an actor, and that actor
