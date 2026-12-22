@@ -209,6 +209,90 @@ describe("BookmarkCard", () => {
     });
   });
 
+  describe("managing tags in place", () => {
+    function typeTag(root: HTMLElement, value: string) {
+      const input = root.querySelector<HTMLInputElement>(".new-tag input")!;
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      flushSync();
+      return input;
+    }
+
+    function submit(root: HTMLElement) {
+      root
+        .querySelector(".new-tag")!
+        .dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
+    }
+
+    it("removes one tag with its × button, sending only the tags", async () => {
+      const saved = bookmark({ tags: ["svelte"] });
+      updateBookmark.mockResolvedValue(saved);
+      const onchanged = vi.fn();
+      const onfilter = vi.fn();
+      const root = render({ bookmark: bookmark(), onchanged, onfilter });
+
+      click(root.querySelector('[aria-label="Remove tag go"]'));
+      await vi.waitFor(() => expect(onchanged).toHaveBeenCalledWith(saved));
+      expect(updateBookmark).toHaveBeenCalledWith("abc123def456", { tags: ["svelte"] });
+      expect(onfilter).not.toHaveBeenCalled();
+    });
+
+    it("adds a tag to the existing ones, then waits for another", async () => {
+      updateBookmark.mockResolvedValue(bookmark({ tags: ["go", "rss", "svelte"] }));
+      const root = render({ bookmark: bookmark() });
+
+      click(root.querySelector('[aria-label="Add a tag"]'));
+      const input = typeTag(root, " rss ");
+      submit(root);
+      await vi.waitFor(() =>
+        expect(updateBookmark).toHaveBeenCalledWith("abc123def456", {
+          tags: ["go", "svelte", "rss"],
+        }),
+      );
+      await vi.waitFor(() => {
+        flushSync();
+        expect(input.value).toBe("");
+      });
+      expect(root.querySelector(".new-tag")).not.toBeNull();
+    });
+
+    it("keeps what was typed when saving fails", async () => {
+      updateBookmark.mockRejectedValue(
+        new RequestFailed(400, { error: "invalid tags", detail: "too many tags" }),
+      );
+      const root = render({ bookmark: bookmark() });
+
+      click(root.querySelector('[aria-label="Add a tag"]'));
+      const input = typeTag(root, "rss");
+      submit(root);
+      await vi.waitFor(() =>
+        expect(root.querySelector('[role="alert"]')?.textContent).toBe("too many tags"),
+      );
+      expect(input.value).toBe("rss");
+    });
+
+    it("closes on Escape without saving", () => {
+      const root = render({ bookmark: bookmark() });
+      click(root.querySelector('[aria-label="Add a tag"]'));
+      const input = typeTag(root, "rss");
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      flushSync();
+      expect(root.querySelector(".new-tag")).toBeNull();
+      expect(updateBookmark).not.toHaveBeenCalled();
+    });
+
+    it("offers + on a bookmark with no tags, and nothing to a visitor", () => {
+      let root = render({ bookmark: bookmark({ tags: [] }) });
+      expect(root.querySelector('[aria-label="Add a tag"]')).not.toBeNull();
+      unmount(instance!);
+      target.remove();
+
+      root = render({ bookmark: bookmark(), editable: false });
+      expect(root.querySelector('[aria-label="Add a tag"]')).toBeNull();
+      expect(root.querySelector(".remove-tag")).toBeNull();
+    });
+  });
+
   it("calls onfilter when a tag chip is clicked", () => {
     const onfilter = vi.fn();
     const root = render({ bookmark: bookmark({ tags: ["read-later"] }), onfilter });

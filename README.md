@@ -20,7 +20,8 @@ it.
 - Browse bookmarks as a card grid; edit the title, notes and tags, or delete.
 - Write notes in Markdown, rendered in the card, in the feed and in the posts
   other servers receive.
-- Tag bookmarks and filter by tag, from the UI or the API.
+- Tag bookmarks and filter by tag, from the UI or the API. Add and remove tags
+  one at a time on the card itself.
 - Search everything, article text included, with the matching words highlighted.
 - Publish everything as an RSS feed at `/feed.xml`, and as an ActivityPub
   actor anyone on Mastodon, GoToSocial or the rest of the fediverse can follow.

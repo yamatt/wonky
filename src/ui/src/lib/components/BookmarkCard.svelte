@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import {
     deleteBookmark,
     updateBookmark,
@@ -78,6 +79,59 @@
     } finally {
       busy = false;
     }
+  }
+
+  // Tags are also managed in place, one at a time, without opening the editor.
+  let addingTag = $state(false);
+  let newTag = $state("");
+  let newTagInput = $state<HTMLInputElement>();
+  let addTagButton = $state<HTMLButtonElement>();
+
+  /** Replace the bookmark's tags, reporting whether that worked. */
+  async function saveTags(next: string[]): Promise<boolean> {
+    if (busy) return false;
+    busy = true;
+    error = null;
+    try {
+      onchanged(await updateBookmark(bookmark.id, { tags: next }));
+      return true;
+    } catch (err) {
+      error = describe(err);
+      return false;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function removeTag(tag: string) {
+    if (await saveTags(tags.filter((t) => t !== tag))) {
+      // The button that had the focus is gone, so hand it to a neighbour
+      // rather than dropping a keyboard user back at the top of the page.
+      await tick();
+      addTagButton?.focus();
+    }
+  }
+
+  async function startAddingTag() {
+    newTag = "";
+    error = null;
+    addingTag = true;
+    await tick();
+    newTagInput?.focus();
+  }
+
+  async function stopAddingTag() {
+    addingTag = false;
+    await tick();
+    addTagButton?.focus();
+  }
+
+  async function addTag() {
+    const added = parseTags(newTag);
+    if (added.length === 0) return stopAddingTag();
+    // The input stays open and focused, ready for another. A tag that could
+    // not be saved stays in it.
+    if (await saveTags([...tags, ...added])) newTag = "";
   }
 
   async function remove() {
@@ -171,15 +225,52 @@
       <p class="description excerpt">{excerpt}</p>
     {/if}
 
-    {#if tags.length > 0 && !editing}
+    {#if (tags.length > 0 || editable) && !editing}
       <ul class="tags">
         {#each tags as tag (tag)}
-          <li>
+          <li class="chip">
             <button class="tag" onclick={() => onfilter(tag)} title="Show everything tagged {tag}">
               {tag}
             </button>
+            {#if editable}
+              <button
+                class="remove-tag"
+                onclick={() => removeTag(tag)}
+                disabled={busy}
+                aria-label="Remove tag {tag}"
+                title="Remove tag {tag}">×</button
+              >
+            {/if}
           </li>
         {/each}
+        {#if editable}
+          <li>
+            {#if addingTag}
+              <form class="new-tag" onsubmit={(e) => { e.preventDefault(); addTag(); }}>
+                <input
+                  type="text"
+                  bind:this={newTagInput}
+                  bind:value={newTag}
+                  aria-label="New tag"
+                  placeholder="New tag"
+                  autocomplete="off"
+                  autocapitalize="none"
+                  enterkeyhint="done"
+                  onkeydown={(e) => { if (e.key === "Escape") stopAddingTag(); }}
+                  onblur={() => { if (!newTag.trim()) addingTag = false; }}
+                />
+              </form>
+            {:else}
+              <button
+                class="add-tag"
+                bind:this={addTagButton}
+                onclick={startAddingTag}
+                aria-label="Add a tag"
+                title="Add a tag">+</button
+              >
+            {/if}
+          </li>
+        {/if}
       </ul>
     {/if}
 
@@ -362,7 +453,18 @@
     padding: 0;
   }
 
-  .tag {
+  /* The pill is the list item, so a tag and its remove button share one. */
+  .chip {
+    display: inline-flex;
+    max-width: 100%;
+    border-radius: 999px;
+    background: var(--surface-sunken);
+  }
+
+  .tag,
+  .remove-tag,
+  .add-tag,
+  .new-tag input {
     font-size: 0.76rem;
     padding: 0.1rem 0.5rem;
     border-radius: 999px;
@@ -372,9 +474,30 @@
     line-height: 1.5;
   }
 
-  .tag:hover {
+  .tag {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .tag:hover,
+  .add-tag:hover {
     color: var(--text);
     border-color: var(--text-muted);
+  }
+
+  .remove-tag {
+    padding: 0.1rem 0.45rem;
+  }
+
+  .remove-tag:hover:not(:disabled) {
+    color: var(--danger);
+    border-color: var(--danger);
+  }
+
+  .new-tag input {
+    width: 8rem;
+    border-color: var(--border);
+    color: var(--text);
   }
 
   .notes {
