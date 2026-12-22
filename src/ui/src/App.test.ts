@@ -225,6 +225,18 @@ describe("tag filtering", () => {
     expect(new URLSearchParams(window.location.search).has("tag")).toBe(false);
   });
 
+  it("lists the tags alphabetically, whatever order the server gives", async () => {
+    getSession.mockResolvedValue(session());
+    listBookmarks.mockResolvedValue(page([bookmark()]));
+    listTags.mockResolvedValue({ items: [tagCount("web", 9), tagCount("go", 3), tagCount("art", 1)] });
+
+    const root = await render();
+    const labels = [...root.querySelectorAll(".filters button")].map(
+      (b) => b.firstChild?.textContent?.trim(),
+    );
+    expect(labels).toEqual(["All", "art", "go", "web"]);
+  });
+
   it("lists the tags below the bookmarks, and says above them when one is active", async () => {
     history.pushState({}, "", "/?tag=go");
     getSession.mockResolvedValue(session());

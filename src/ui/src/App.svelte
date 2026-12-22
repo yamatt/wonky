@@ -24,6 +24,8 @@
   let loadingMore = $state(false);
   let error = $state<string | null>(null);
   let tags = $state<TagCount[]>([]);
+  // The API lists the most used first; a long list is easier to scan by name.
+  const sortedTags = $derived([...tags].sort((a, b) => a.tag.localeCompare(b.tag)));
   // The active tag filter and search query live in the URL, so a filtered or
   // searched view can be shared and the back button behaves.
   let activeTag = $state(new URLSearchParams(window.location.search).get("tag") ?? "");
@@ -317,7 +319,7 @@
       <button class={{ active: activeTag === "" }} onclick={() => filterBy("")}>
         All
       </button>
-      {#each tags as tag (tag.tag)}
+      {#each sortedTags as tag (tag.tag)}
         <button
           class={{ active: activeTag === tag.tag }}
           onclick={() => filterBy(tag.tag)}
