@@ -91,6 +91,8 @@
   async function filterBy(tag: string) {
     activeTag = activeTag === tag ? "" : tag;
     syncURL(true);
+    // The tag list sits below the bookmarks, so go up to what it just filtered.
+    window.scrollTo({ top: 0 });
     await reloadList();
   }
 
@@ -265,21 +267,13 @@
     {/if}
   </search>
 
-  {#if tags.length > 0}
-    <nav class="filters" aria-label="Filter by tag">
-      <button class={{ active: activeTag === "" }} onclick={() => filterBy("")}>
-        All
-      </button>
-      {#each tags as tag (tag.tag)}
-        <button
-          class={{ active: activeTag === tag.tag }}
-          onclick={() => filterBy(tag.tag)}
-          aria-pressed={activeTag === tag.tag}
-        >
-          {tag.tag}<span class="count">{tag.count}</span>
-        </button>
-      {/each}
-    </nav>
+  <!-- The full tag list is at the foot of the page, so say up here when a
+       filter is on. An empty result has its own message saying the same. -->
+  {#if activeTag && bookmarks.length > 0}
+    <p class="filtered">
+      Tagged <strong>{activeTag}</strong>
+      <button class="quiet" onclick={() => filterBy("")}>Show everything</button>
+    </p>
   {/if}
 
   {#if loading}
@@ -316,6 +310,23 @@
         </button>
       </div>
     {/if}
+  {/if}
+
+  {#if tags.length > 0}
+    <nav class="filters" aria-label="Filter by tag">
+      <button class={{ active: activeTag === "" }} onclick={() => filterBy("")}>
+        All
+      </button>
+      {#each tags as tag (tag.tag)}
+        <button
+          class={{ active: activeTag === tag.tag }}
+          onclick={() => filterBy(tag.tag)}
+          aria-pressed={activeTag === tag.tag}
+        >
+          {tag.tag}<span class="count">{tag.count}</span>
+        </button>
+      {/each}
+    </nav>
   {/if}
 </main>
 
@@ -403,6 +414,12 @@
   .resultcount {
     margin: 0.5rem 0 0;
     font-size: 0.84rem;
+    color: var(--text-muted);
+  }
+
+  .filtered {
+    margin: 0;
+    font-size: 0.9rem;
     color: var(--text-muted);
   }
 

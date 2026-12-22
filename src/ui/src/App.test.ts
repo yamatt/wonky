@@ -91,6 +91,8 @@ function buttonWithText(root: HTMLElement, text: string): HTMLButtonElement | nu
 
 beforeEach(() => {
   history.pushState({}, "", "/");
+  // jsdom has no layout, and so no scrolling.
+  window.scrollTo = vi.fn();
   // The footer is not what these tests are about; let it stay empty unless a
   // test stages its own answer.
   getFederation.mockRejectedValue(new Error("not relevant here"));
@@ -211,6 +213,7 @@ describe("tag filtering", () => {
       expect.objectContaining({ tag: "go" }),
     ));
     expect(new URLSearchParams(window.location.search).get("tag")).toBe("go");
+    expect(window.scrollTo).toHaveBeenCalledWith({ top: 0 });
 
     // Clicking the active tag again clears the filter.
     listBookmarks.mockClear();
@@ -220,6 +223,31 @@ describe("tag filtering", () => {
       expect.objectContaining({ tag: "" }),
     ));
     expect(new URLSearchParams(window.location.search).has("tag")).toBe(false);
+  });
+
+  it("lists the tags below the bookmarks, and says above them when one is active", async () => {
+    history.pushState({}, "", "/?tag=go");
+    getSession.mockResolvedValue(session());
+    listBookmarks.mockResolvedValue(page([bookmark({ tags: ["go"] })]));
+    listTags.mockResolvedValue({ items: [tagCount("go", 1)] });
+
+    const root = await render();
+    const grid = root.querySelector(".grid")!;
+    const follows = (a: Element, b: Element) =>
+      Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(grid, root.querySelector(".filters")!)).toBe(true);
+
+    const notice = root.querySelector(".filtered")!;
+    expect(notice.textContent).toContain("go");
+    expect(follows(notice, grid)).toBe(true);
+
+    listBookmarks.mockClear();
+    listBookmarks.mockResolvedValue(page([bookmark()]));
+    click(buttonWithText(root, "Show everything"));
+    await vi.waitFor(() => expect(listBookmarks).toHaveBeenCalledWith(
+      expect.objectContaining({ tag: "" }),
+    ));
+    expect(root.querySelector(".filtered")).toBeNull();
   });
 
   it("offers a way back to the full list when a filter has nothing in it", async () => {
