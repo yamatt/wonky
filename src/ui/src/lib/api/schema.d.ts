@@ -441,6 +441,9 @@ export interface components {
             /**
              * @description Set by the person running this instance with `SITE_DESCRIPTION`.
              *     Empty when they haven't set one.
+             *
+             *     Markdown, as described on `Bookmark.notes`: returned as the
+             *     source, for a client to render, never as HTML.
              * @example Links worth keeping, shared with whoever follows along.
              */
             description: string;

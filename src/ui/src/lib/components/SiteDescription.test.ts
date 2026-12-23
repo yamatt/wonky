@@ -43,4 +43,19 @@ describe("SiteDescription", () => {
     const root = await render();
     await vi.waitFor(() => expect(root.textContent).toContain("Links worth keeping."));
   });
+
+  it("renders it as Markdown, the same as a bookmark's notes", async () => {
+    getSite.mockResolvedValue({ description: "Links worth **keeping**, shared with the team." });
+    const root = await render();
+    await vi.waitFor(() =>
+      expect(root.querySelector(".description strong")?.textContent).toBe("keeping"),
+    );
+  });
+
+  it("does not run raw HTML in the configured text", async () => {
+    getSite.mockResolvedValue({ description: "<script>window.pwned = true</script>" });
+    const root = await render();
+    await vi.waitFor(() => expect(root.querySelector(".description")).not.toBeNull());
+    expect(root.querySelector("script")).toBeNull();
+  });
 });
