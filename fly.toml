@@ -14,6 +14,7 @@ LISTEN_ADDR = ':8080'
 MEDIA_DIR = '/data/media'
 SITE_TITLE = 'Wonky'
 SITE_DESCRIPTION = 'This is a bookmark sharing site built and run by [@yamatt](https://github.com/yamatt)'
+SCREENSHOT_PROVIDER_URL = 'https://image.thum.io/get/width/1200'
 
 [[mounts]]
 source = 'wonky_data'
