@@ -99,7 +99,6 @@ Three values are sensitive and belong in `fly secrets` — never in `fly.toml`, 
 | --- | --- | --- |
 | `SESSION_PRIVATE_KEY` | always, in production | `openssl genpkey -algorithm ed25519` |
 | `OIDC_CLIENT_SECRET` | only for a confidential client | Pocket ID, when you create the client |
-| `SCREENSHOT_API_KEY` | only if you use a paid provider | your screenshot provider |
 
 ```sh
 # Generate the key to a file, keep a copy somewhere safe, then hand it to Fly.
