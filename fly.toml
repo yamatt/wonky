@@ -13,6 +13,7 @@ DB_PATH = '/data/wonky.db'
 LISTEN_ADDR = ':8080'
 MEDIA_DIR = '/data/media'
 SITE_TITLE = 'Wonky'
+SITE_DESCRIPTION = 'This is a bookmark sharing site build and run by [@yamatt](https://github.com/yamatt)'
 
 [[mounts]]
 source = 'wonky_data'
