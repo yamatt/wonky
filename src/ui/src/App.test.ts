@@ -10,6 +10,7 @@ const {
   listTags,
   logout,
   getFederation,
+  getSite,
   createBookmark,
   updateBookmark,
   deleteBookmark,
@@ -19,6 +20,7 @@ const {
   listTags: vi.fn(),
   logout: vi.fn(),
   getFederation: vi.fn(),
+  getSite: vi.fn(),
   createBookmark: vi.fn(),
   updateBookmark: vi.fn(),
   deleteBookmark: vi.fn(),
@@ -30,6 +32,7 @@ vi.mock("./lib/api/client", async (importOriginal) => ({
   listTags,
   logout,
   getFederation,
+  getSite,
   createBookmark,
   updateBookmark,
   deleteBookmark,
@@ -96,6 +99,8 @@ beforeEach(() => {
   // The footer is not what these tests are about; let it stay empty unless a
   // test stages its own answer.
   getFederation.mockRejectedValue(new Error("not relevant here"));
+  // Likewise the site description: most instances don't set one.
+  getSite.mockResolvedValue({ description: "" });
 });
 
 afterEach(() => {
@@ -108,6 +113,7 @@ afterEach(() => {
     listTags,
     logout,
     getFederation,
+    getSite,
     createBookmark,
     updateBookmark,
     deleteBookmark,

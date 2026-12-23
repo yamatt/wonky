@@ -236,6 +236,26 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  /api/site:
+    get:
+      tags: [system]
+      operationId: getSite
+      summary: This instance's own description of itself
+      description: |
+        Public, like the rest of the read API. `description` is whatever the
+        person running this instance set with `SITE_DESCRIPTION`, for the
+        interface to show near the top of the page; empty when they haven't
+        set one.
+      responses:
+        '200':
+          description: This instance's site information.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Site'
+        default:
+          $ref: '#/components/responses/Error'
+
   /api/me:
     get:
       tags: [auth]
@@ -592,6 +612,17 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TagCount'
+
+    Site:
+      type: object
+      required: [description]
+      properties:
+        description:
+          type: string
+          description: |
+            Set by the person running this instance with `SITE_DESCRIPTION`.
+            Empty when they haven't set one.
+          example: Links worth keeping, shared with whoever follows along.
 
     Federation:
       type: object

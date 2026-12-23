@@ -466,6 +466,7 @@ nobody is reading costs almost nothing.
 | `DB_PATH` | `wonky.db` | SQLite file |
 | `MEDIA_DIR` | `media` | screenshot cache |
 | `SITE_TITLE` | `Wonky` | shown in the interface and the feed |
+| `SITE_DESCRIPTION` | — | shown near the top of the page, for whatever you want to say this instance is for |
 | `OIDC_ISSUER_URL` | — | Pocket ID issuer; unset means read-only |
 | `OIDC_CLIENT_ID` | — | Pocket ID client |
 | `OIDC_CLIENT_SECRET` | — | optional: PKCE alone is supported |

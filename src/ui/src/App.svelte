@@ -2,6 +2,7 @@
   import AddBookmark from "./lib/components/AddBookmark.svelte";
   import BookmarkCard from "./lib/components/BookmarkCard.svelte";
   import FollowFooter from "./lib/components/FollowFooter.svelte";
+  import SiteDescription from "./lib/components/SiteDescription.svelte";
   import {
     getSession,
     listBookmarks,
@@ -234,6 +235,7 @@
       {/if}
     </nav>
   </div>
+  <SiteDescription />
 </header>
 
 <main>

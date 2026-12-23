@@ -13,6 +13,7 @@ export type TagCount = components["schemas"]["TagCount"];
 export type TagList = components["schemas"]["TagList"];
 export type ApiError = components["schemas"]["Error"];
 export type Federation = components["schemas"]["Federation"];
+export type Site = components["schemas"]["Site"];
 
 /** Thrown for any non-2xx response, carrying the contract's error shape. */
 export class RequestFailed extends Error {
@@ -104,6 +105,11 @@ export function getBookmark(id: string): Promise<Bookmark> {
 /** How this instance appears on the fediverse: the handle, and who follows. */
 export function getFederation(): Promise<Federation> {
   return request<Federation>("/api/federation");
+}
+
+/** What the person running this instance has said it's for. */
+export function getSite(): Promise<Site> {
+  return request<Site>("/api/site");
 }
 
 export function getSession(): Promise<Session> {

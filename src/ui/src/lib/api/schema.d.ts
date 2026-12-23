@@ -115,6 +115,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/site": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * This instance's own description of itself
+         * @description Public, like the rest of the read API. `description` is whatever the
+         *     person running this instance set with `SITE_DESCRIPTION`, for the
+         *     interface to show near the top of the page; empty when they haven't
+         *     set one.
+         */
+        get: operations["getSite"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me": {
         parameters: {
             query?: never;
@@ -413,6 +436,14 @@ export interface components {
         };
         TagList: {
             items: components["schemas"]["TagCount"][];
+        };
+        Site: {
+            /**
+             * @description Set by the person running this instance with `SITE_DESCRIPTION`.
+             *     Empty when they haven't set one.
+             * @example Links worth keeping, shared with whoever follows along.
+             */
+            description: string;
         };
         Federation: {
             /**
@@ -776,6 +807,27 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Federation"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getSite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description This instance's site information. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Site"];
                 };
             };
             default: components["responses"]["Error"];

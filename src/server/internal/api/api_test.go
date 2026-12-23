@@ -157,7 +157,7 @@ func TestReadsArePublic(t *testing.T) {
 
 	for _, path := range []string{
 		"/api/bookmarks", "/api/me", "/health", "/feed.xml", "/bookmarks.gmi",
-		"/api/openapi.yaml", "/api/federation",
+		"/api/openapi.yaml", "/api/federation", "/api/site",
 	} {
 		resp := h.do(t, http.MethodGet, path, "", nil)
 		if resp.StatusCode != http.StatusOK {
@@ -496,6 +496,25 @@ func TestFederationIdentity(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Errorf("GET %s returned %d, want 200", path, resp.StatusCode)
 		}
+	}
+}
+
+// TestSiteDescription covers what the interface needs to show near the top of
+// the page: nothing by default, and whatever the admin set otherwise.
+func TestSiteDescription(t *testing.T) {
+	h := newHarness(t)
+
+	resp := h.do(t, http.MethodGet, "/api/site", "", nil)
+	site := decode[api.Site](t, resp)
+	if site.Description != "" {
+		t.Errorf("description = %q on a fresh instance, want empty", site.Description)
+	}
+
+	h.cfg.SiteDescription = "Links worth keeping."
+	resp = h.do(t, http.MethodGet, "/api/site", "", nil)
+	site = decode[api.Site](t, resp)
+	if site.Description != "Links worth keeping." {
+		t.Errorf("description = %q, want the configured text", site.Description)
 	}
 }
 

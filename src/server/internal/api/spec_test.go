@@ -40,6 +40,7 @@ func TestSpecCoversThePhaseOneSurface(t *testing.T) {
 		"/api/bookmarks/{id}": {"GET", "PATCH", "DELETE"},
 		"/api/me":             {"GET"},
 		"/api/federation":     {"GET"},
+		"/api/site":           {"GET"},
 		"/auth/login":         {"GET"},
 		"/auth/callback":      {"GET"},
 		"/auth/logout":        {"POST"},

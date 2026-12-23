@@ -22,6 +22,10 @@ type Config struct {
 	MediaDir   string
 	SiteTitle  string
 
+	// SiteDescription is shown near the top of the page, so the person running
+	// this instance can say what it's for. Empty means nothing is shown.
+	SiteDescription string
+
 	// Pocket ID (OIDC). ClientSecret is optional: a public client relying on
 	// PKCE alone works too.
 	Issuer       string
@@ -146,6 +150,7 @@ func Load(version string) (*Config, error) {
 		DBPath:                env("DB_PATH", "wonky.db"),
 		MediaDir:              env("MEDIA_DIR", "media"),
 		SiteTitle:             env("SITE_TITLE", "Wonky"),
+		SiteDescription:       os.Getenv("SITE_DESCRIPTION"),
 		Issuer:                strings.TrimSuffix(os.Getenv("OIDC_ISSUER_URL"), "/"),
 		ClientID:              os.Getenv("OIDC_CLIENT_ID"),
 		ClientSecret:          os.Getenv("OIDC_CLIENT_SECRET"),

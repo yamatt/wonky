@@ -316,6 +316,12 @@ func (s *Server) GetFederation(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, out)
 }
 
+// GetSite reports what the person running this instance has said it's for.
+func (s *Server) GetSite(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "public, max-age=60")
+	s.writeJSON(w, http.StatusOK, Site{Description: s.cfg.SiteDescription})
+}
+
 // GetCurrentUser describes the caller's session.
 func (s *Server) GetCurrentUser(w http.ResponseWriter, r *http.Request) {
 	// The auth middleware already called SessionFrom for every request, not
