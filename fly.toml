@@ -9,6 +9,7 @@ primary_region = 'lhr'
 dockerfile = 'Dockerfile'
 
 [env]
+BASE_URL = 'https://links.copperwaite.net'
 DB_PATH = '/data/wonky.db'
 LISTEN_ADDR = ':8080'
 MEDIA_DIR = '/data/media'
