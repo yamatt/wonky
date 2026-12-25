@@ -9,7 +9,7 @@ require (
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/getkin/kin-openapi v0.154.0
 	github.com/go-fed/httpsig v1.1.0
-	github.com/go-jose/go-jose/v4 v4.1.8
+	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/markusmobius/go-trafilatura/v2 v2.2.6
 	github.com/oapi-codegen/runtime v1.10.0
 	github.com/yuin/goldmark v1.8.8
