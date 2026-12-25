@@ -64,7 +64,7 @@ RUN CGO_ENABLED=0 GOFLAGS=-trimpath go build \
 #    default anyway -- screenshot_chromium.go passes --no-sandbox and relies
 #    on the guard proxy, not Chromium's sandbox, to keep it off the
 #    instance's own network.
-FROM alpine:3.22
+FROM alpine:3.25
 
 # Versions are deliberately not pinned here: alpine:3.22 is itself a pin, to
 # one release's package repository, and Dependabot bumps it. Pinning exact
