@@ -2,7 +2,7 @@
 
 # 1. Build the Svelte interface. Its output lands in the server's web package,
 #    which the Go build embeds, so this stage has to run first.
-FROM node:25-alpine AS ui
+FROM node:26-alpine AS ui
 
 WORKDIR /build/src/ui
 COPY src/ui/package.json src/ui/package-lock.json ./
