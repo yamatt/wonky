@@ -100,6 +100,24 @@ describe("AddBookmark", () => {
 
     await vi.waitFor(() => expect(onsaved).toHaveBeenCalledWith(saved));
     expect(urlInput.value).toBe("");
+    await vi.waitFor(() => expect(document.activeElement).toBe(urlInput));
+  });
+
+  it("goes back to Save after a failure, unless the focus is elsewhere", async () => {
+    createBookmark.mockRejectedValue(new TypeError("network down"));
+    const root = render();
+    const urlInput = root.querySelector<HTMLInputElement>("#add-url")!;
+    setValue(urlInput, "https://example.com/thing");
+    submit(root);
+    await vi.waitFor(() =>
+      expect(document.activeElement).toBe(root.querySelector("button.primary")),
+    );
+
+    urlInput.focus();
+    submit(root);
+    await vi.waitFor(() => expect(createBookmark).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(root.querySelector('[role="alert"]')).not.toBeNull());
+    expect(document.activeElement).toBe(urlInput);
   });
 
   it("shows the server's detail message on failure, and keeps what was typed", async () => {

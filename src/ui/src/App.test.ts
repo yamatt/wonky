@@ -427,6 +427,10 @@ describe("pagination", () => {
 
     await vi.waitFor(() => expect(root.querySelectorAll("article").length).toBe(2));
     expect(buttonWithText(root, "Show more")).toBeNull();
+    // On to the first of the new ones, now the button has gone.
+    await vi.waitFor(() =>
+      expect(document.activeElement).toBe(root.querySelectorAll("article h2 a")[1]),
+    );
   });
 });
 
@@ -442,6 +446,7 @@ describe("signing out", () => {
 
     await vi.waitFor(() => expect(root.querySelector("a.signin")).not.toBeNull());
     expect(logout).toHaveBeenCalled();
+    await vi.waitFor(() => expect(document.activeElement).toBe(root.querySelector("a.signin")));
   });
 });
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { createBookmark, RequestFailed, type Bookmark } from "../api/client";
   import { parseTags } from "../tags";
 
@@ -15,6 +16,8 @@
   let showDetails = $state(false);
   let saving = $state(false);
   let error = $state<string | null>(null);
+  let urlInput = $state<HTMLInputElement>();
+  let saveButton = $state<HTMLButtonElement>();
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -42,6 +45,15 @@
     } finally {
       saving = false;
     }
+    // Save is disabled while it works, and stays so once the form is empty,
+    // which takes the focus off it. Go back to it to try again, or to the
+    // start of the form for another bookmark.
+    await tick();
+    if (!error) {
+      urlInput?.focus();
+    } else if (document.activeElement === document.body) {
+      saveButton?.focus();
+    }
   }
 </script>
 
@@ -50,6 +62,7 @@
     <label class="visually-hidden" for="add-url">URL to save</label>
     <input
       id="add-url"
+      bind:this={urlInput}
       type="url"
       bind:value={url}
       placeholder="https://example.com/something-worth-keeping"
@@ -57,7 +70,12 @@
       autocomplete="off"
       spellcheck="false"
     />
-    <button class="primary" type="submit" disabled={saving || !url.trim()}>
+    <button
+      class="primary"
+      type="submit"
+      bind:this={saveButton}
+      disabled={saving || !url.trim()}
+    >
       {saving ? "Saving…" : "Save"}
     </button>
   </div>

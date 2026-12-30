@@ -50,6 +50,8 @@
 
   let main = $state<HTMLElement>();
   let searchInput = $state<HTMLInputElement>();
+  let moreButton = $state<HTMLButtonElement>();
+  let signInLink = $state<HTMLAnchorElement>();
 
   /** Focus a bookmark's title by position, or the page if there is none. */
   async function focusBookmark(index: number) {
@@ -178,6 +180,7 @@
   async function loadMore() {
     if (loadingMore || !hasMore) return;
     loadingMore = true;
+    const firstNew = bookmarks.length;
     try {
       const page = await listBookmarks(listArgs(offset));
       bookmarks = [...bookmarks, ...page.items];
@@ -187,6 +190,11 @@
       error = describe(err);
     } finally {
       loadingMore = false;
+    }
+    // The button was disabled while it worked, and may now be gone. Carry on
+    // from the first bookmark it added, unless the reader has moved elsewhere.
+    if (document.activeElement === document.body || document.activeElement === moreButton) {
+      await focusBookmark(firstNew);
     }
   }
 
@@ -235,6 +243,9 @@
   async function signOut() {
     await logout();
     session = { authenticated: false };
+    // Sign in takes the place of the button that was pressed.
+    await tick();
+    signInLink?.focus();
   }
 
   function describe(err: unknown): string {
@@ -262,7 +273,7 @@
         <span class="who">{session.name ?? "Signed in"}</span>
         <button class="quiet" onclick={signOut}>Sign out</button>
       {:else}
-        <a class="signin" href={loginURL()}>Sign in</a>
+        <a class="signin" bind:this={signInLink} href={loginURL()}>Sign in</a>
       {/if}
     </nav>
   </div>
@@ -347,7 +358,7 @@
 
     {#if hasMore}
       <div class="more">
-        <button onclick={loadMore} disabled={loadingMore}>
+        <button bind:this={moreButton} onclick={loadMore} disabled={loadingMore}>
           {loadingMore ? "Loading…" : `Show more (${total - bookmarks.length} left)`}
         </button>
       </div>
