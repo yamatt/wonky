@@ -212,23 +212,25 @@ describe("adding a bookmark", () => {
     listTags.mockResolvedValue({ items: [] });
   });
 
-  it("shows the form from the Add button, and keeps a draft when closed", async () => {
+  it("shows the form from the Add button, hides it from Close, and keeps the draft", async () => {
     const root = await render();
     const add = buttonWithText(root, "Add")!;
     const card = root.querySelector<HTMLElement>("#add-bookmark")!;
     const url = root.querySelector<HTMLInputElement>("#add-url")!;
     expect(card.hidden).toBe(true);
-    expect(add.getAttribute("aria-expanded")).toBe("false");
 
     click(add);
     expect(card.hidden).toBe(false);
-    expect(add.getAttribute("aria-expanded")).toBe("true");
     await vi.waitFor(() => expect(document.activeElement).toBe(url));
 
     url.value = "https://example.com/draft";
     url.dispatchEvent(new Event("input", { bubbles: true }));
+    // Add only ever opens the form; pressing it again leaves it be.
     click(add);
+    expect(card.hidden).toBe(false);
+    click(buttonWithText(card, "Close"));
     expect(card.hidden).toBe(true);
+    await vi.waitFor(() => expect(document.activeElement).toBe(add));
     click(add);
     expect(root.querySelector<HTMLInputElement>("#add-url")!.value).toBe("https://example.com/draft");
   });

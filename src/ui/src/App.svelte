@@ -207,21 +207,26 @@
     }
   }
 
-  // The form is hidden rather than removed when closed, so closing it by
-  // mistake does not lose what was typed.
+  // The form is hidden rather than removed when closed, so closing it does
+  // not lose what was typed.
   let adding = $state(false);
 
-  async function toggleAdding() {
-    adding = !adding;
-    if (!adding) return;
+  async function openAdding() {
+    adding = true;
     await tick();
     // The header is always in reach, but the form is at the top of the page.
     window.scrollTo({ top: 0 });
     addForm?.focus();
   }
 
-  async function onSaved(saved: Bookmark) {
+  async function closeAdding() {
     adding = false;
+    // The form had the focus, and has just been hidden.
+    await tick();
+    addButton?.focus();
+  }
+
+  async function onSaved(saved: Bookmark) {
     const existing = bookmarks.findIndex((b) => b.id === saved.id);
     if (existing >= 0) {
       bookmarks[existing] = saved;
@@ -233,9 +238,7 @@
     refreshTags();
     // Metadata is filled in by a background fetch, so look again shortly.
     setTimeout(() => refresh(saved.id), 2500);
-    // The form had the focus, and has just been hidden.
-    await tick();
-    addButton?.focus();
+    await closeAdding();
   }
 
   async function refresh(id: string) {
@@ -301,13 +304,7 @@
     <nav aria-label="Site">
       <a class="feed" href="/feed.xml" title="RSS feed of these bookmarks">Feed</a>
       {#if session.authenticated}
-        <button
-          class="primary add"
-          bind:this={addButton}
-          onclick={toggleAdding}
-          aria-expanded={adding}
-          aria-controls="add-bookmark">Add</button
-        >
+        <button class="primary add" bind:this={addButton} onclick={openAdding}>Add</button>
         <span class="who">{session.name ?? "Signed in"}</span>
         <button class="quiet" onclick={signOut}>Sign out</button>
       {:else}
@@ -332,7 +329,7 @@
 
   {#if canEdit}
     <div id="add-bookmark" hidden={!adding}>
-      <AddBookmark bind:this={addForm} onsaved={onSaved} />
+      <AddBookmark bind:this={addForm} onsaved={onSaved} onclose={closeAdding} />
     </div>
   {/if}
 
