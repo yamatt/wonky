@@ -51,6 +51,8 @@
   let main = $state<HTMLElement>();
   let searchInput = $state<HTMLInputElement>();
   let moreButton = $state<HTMLButtonElement>();
+  let addButton = $state<HTMLButtonElement>();
+  let addForm = $state<AddBookmark>();
   let signInLink = $state<HTMLAnchorElement>();
 
   /** Focus a bookmark's title by position, or the page if there is none. */
@@ -198,7 +200,21 @@
     }
   }
 
-  function onSaved(saved: Bookmark) {
+  // The form is hidden rather than removed when closed, so closing it by
+  // mistake does not lose what was typed.
+  let adding = $state(false);
+
+  async function toggleAdding() {
+    adding = !adding;
+    if (!adding) return;
+    await tick();
+    // The header is always in reach, but the form is at the top of the page.
+    window.scrollTo({ top: 0 });
+    addForm?.focus();
+  }
+
+  async function onSaved(saved: Bookmark) {
+    adding = false;
     const existing = bookmarks.findIndex((b) => b.id === saved.id);
     if (existing >= 0) {
       bookmarks[existing] = saved;
@@ -210,6 +226,9 @@
     refreshTags();
     // Metadata is filled in by a background fetch, so look again shortly.
     setTimeout(() => refresh(saved.id), 2500);
+    // The form had the focus, and has just been hidden.
+    await tick();
+    addButton?.focus();
   }
 
   async function refresh(id: string) {
@@ -244,6 +263,7 @@
     await logout();
     session = { authenticated: false };
     // Sign in takes the place of the button that was pressed.
+    adding = false;
     await tick();
     signInLink?.focus();
   }
@@ -270,6 +290,13 @@
     <nav>
       <a class="feed" href="/feed.xml" title="RSS feed of these bookmarks">Feed</a>
       {#if session.authenticated}
+        <button
+          class="primary add"
+          bind:this={addButton}
+          onclick={toggleAdding}
+          aria-expanded={adding}
+          aria-controls="add-bookmark">Add</button
+        >
         <span class="who">{session.name ?? "Signed in"}</span>
         <button class="quiet" onclick={signOut}>Sign out</button>
       {:else}
@@ -288,7 +315,9 @@
   {/if}
 
   {#if canEdit}
-    <AddBookmark onsaved={onSaved} />
+    <div id="add-bookmark" hidden={!adding}>
+      <AddBookmark bind:this={addForm} onsaved={onSaved} />
+    </div>
   {/if}
 
   <search>
@@ -425,6 +454,10 @@
   nav a:hover {
     color: var(--text);
     text-decoration: underline;
+  }
+
+  nav .add {
+    padding: 0.3rem 0.75rem;
   }
 
   .who {

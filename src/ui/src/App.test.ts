@@ -148,14 +148,14 @@ describe("initial load", () => {
     expect(root.textContent).toContain("Sign in to add the first bookmark.");
   });
 
-  it("shows the add form and a sign-out control when authenticated", async () => {
+  it("offers to add a bookmark and to sign out when authenticated", async () => {
     getSession.mockResolvedValue(session({ authenticated: true, name: "Ada" }));
     listBookmarks.mockResolvedValue(page([]));
     listTags.mockResolvedValue({ items: [] });
 
     const root = await render();
 
-    expect(root.querySelector("#add-url")).not.toBeNull();
+    expect(buttonWithText(root, "Add")).not.toBeNull();
     expect(root.textContent).toContain("Ada");
     expect(buttonWithText(root, "Sign out")).not.toBeNull();
     expect(root.querySelector("a.signin")).toBeNull();
@@ -168,6 +168,7 @@ describe("initial load", () => {
 
     const root = await render();
 
+    expect(buttonWithText(root, "Add")).toBeNull();
     expect(root.querySelector("#add-url")).toBeNull();
     expect(root.querySelector("a.signin")).not.toBeNull();
   });
@@ -201,6 +202,51 @@ describe("initial load", () => {
     const root = await render();
 
     expect(root.querySelector('[role="alert"]')?.textContent).toBe("Could not reach the server.");
+  });
+});
+
+describe("adding a bookmark", () => {
+  beforeEach(() => {
+    getSession.mockResolvedValue(session({ authenticated: true }));
+    listBookmarks.mockResolvedValue(page([]));
+    listTags.mockResolvedValue({ items: [] });
+  });
+
+  it("shows the form from the Add button, and keeps a draft when closed", async () => {
+    const root = await render();
+    const add = buttonWithText(root, "Add")!;
+    const card = root.querySelector<HTMLElement>("#add-bookmark")!;
+    const url = root.querySelector<HTMLInputElement>("#add-url")!;
+    expect(card.hidden).toBe(true);
+    expect(add.getAttribute("aria-expanded")).toBe("false");
+
+    click(add);
+    expect(card.hidden).toBe(false);
+    expect(add.getAttribute("aria-expanded")).toBe("true");
+    await vi.waitFor(() => expect(document.activeElement).toBe(url));
+
+    url.value = "https://example.com/draft";
+    url.dispatchEvent(new Event("input", { bubbles: true }));
+    click(add);
+    expect(card.hidden).toBe(true);
+    click(add);
+    expect(root.querySelector<HTMLInputElement>("#add-url")!.value).toBe("https://example.com/draft");
+  });
+
+  it("hides the form once saved, shows the bookmark and goes back to Add", async () => {
+    createBookmark.mockResolvedValue(bookmark({ metadata: { title: "Fresh" } }));
+    const root = await render();
+    const add = buttonWithText(root, "Add")!;
+    click(add);
+    const url = root.querySelector<HTMLInputElement>("#add-url")!;
+    url.value = "https://example.com/article";
+    url.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    root.querySelector("form.add")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    await vi.waitFor(() => expect(root.querySelector("article")?.textContent).toContain("Fresh"));
+    expect(root.querySelector<HTMLElement>("#add-bookmark")!.hidden).toBe(true);
+    await vi.waitFor(() => expect(document.activeElement).toBe(add));
   });
 });
 

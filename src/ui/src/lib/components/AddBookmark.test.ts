@@ -67,15 +67,11 @@ describe("AddBookmark", () => {
     expect(createBookmark).toHaveBeenCalledWith({ url: "https://example.com/thing" });
   });
 
-  it("includes trimmed notes and parsed tags when the details are open", async () => {
+  it("includes trimmed notes and parsed tags", async () => {
     createBookmark.mockResolvedValue(savedBookmark());
     const root = render();
 
     setValue(root.querySelector("#add-url")!, "https://example.com/thing");
-    root.querySelector("button[aria-expanded]")!.dispatchEvent(
-      new MouseEvent("click", { bubbles: true }),
-    );
-    flushSync();
     setValue(root.querySelector("#add-notes")!, "  worth reading  ");
     setValue(root.querySelector("#add-tags")!, "go, svelte");
     submit(root);
@@ -100,7 +96,6 @@ describe("AddBookmark", () => {
 
     await vi.waitFor(() => expect(onsaved).toHaveBeenCalledWith(saved));
     expect(urlInput.value).toBe("");
-    await vi.waitFor(() => expect(document.activeElement).toBe(urlInput));
   });
 
   it("goes back to Save after a failure, unless the focus is elsewhere", async () => {
