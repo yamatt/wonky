@@ -35,7 +35,7 @@
   const title = $derived(bookmark.metadata.title?.trim() || domainOf(bookmark.url));
   const description = $derived(bookmark.metadata.description?.trim() ?? "");
   // Pages that publish no description of their own fall back to the opening of
-  // the article, so a card is never blank. Shown in a dimmer style, because it
+  // the article, so a card is never blank. Clamped to a few lines, because it
   // is the article's first words rather than a summary anyone wrote.
   const excerpt = $derived(bookmark.metadata.excerpt?.trim() ?? "");
   const notes = $derived(bookmark.notes?.trim() ?? "");
@@ -54,12 +54,41 @@
       : "",
   );
 
-  function startEditing() {
+  // Opening or closing the editor and the delete confirmation replaces the
+  // button that was pressed. Each of these says where the focus goes instead,
+  // so a keyboard user is not dropped back at the top of the page.
+  let titleInput = $state<HTMLInputElement>();
+  let saveButton = $state<HTMLButtonElement>();
+  let editButton = $state<HTMLButtonElement>();
+  let deleteButton = $state<HTMLButtonElement>();
+  let keepButton = $state<HTMLButtonElement>();
+
+  async function startEditing() {
     draftTitle = bookmark.metadata.title ?? "";
     draftNotes = bookmark.notes ?? "";
     draftTags = formatTags(bookmark.tags ?? []);
     error = null;
     editing = true;
+    await tick();
+    titleInput?.focus();
+  }
+
+  async function stopEditing() {
+    editing = false;
+    await tick();
+    editButton?.focus();
+  }
+
+  async function startDeleting() {
+    confirmingDelete = true;
+    await tick();
+    keepButton?.focus();
+  }
+
+  async function stopDeleting() {
+    confirmingDelete = false;
+    await tick();
+    deleteButton?.focus();
   }
 
   async function save() {
@@ -73,11 +102,14 @@
           tags: parseTags(draftTags),
         }),
       );
-      editing = false;
+      busy = false;
+      await stopEditing();
     } catch (err) {
       error = describe(err);
-    } finally {
       busy = false;
+      // Disabling the button while it worked took the focus off it.
+      await tick();
+      saveButton?.focus();
     }
   }
 
@@ -142,9 +174,8 @@
       onremoved(bookmark.id);
     } catch (err) {
       error = describe(err);
-      confirmingDelete = false;
-    } finally {
       busy = false;
+      await stopDeleting();
     }
   }
 
@@ -158,7 +189,16 @@
 
 <article class="card">
   {#if screenshot}
-    <a class="shot" href={bookmark.url} rel="noreferrer noopener" target="_blank">
+    <!-- A larger target for a pointer. The title just below is the same link,
+         so this one is kept from the keyboard and from screen readers. -->
+    <a
+      class="shot"
+      href={bookmark.url}
+      rel="noreferrer noopener"
+      target="_blank"
+      tabindex="-1"
+      aria-hidden="true"
+    >
       <img src={screenshot} alt="" loading="lazy" />
     </a>
   {/if}
@@ -277,7 +317,7 @@
     {#if editing}
       <div class="editor">
         <label for="title-{bookmark.id}">Title</label>
-        <input id="title-{bookmark.id}" type="text" bind:value={draftTitle} />
+        <input id="title-{bookmark.id}" type="text" bind:this={titleInput} bind:value={draftTitle} />
 
         <label for="notes-{bookmark.id}">
           Note <span class="hint">Markdown</span>
@@ -288,10 +328,10 @@
         <input id="tags-{bookmark.id}" type="text" bind:value={draftTags} autocomplete="off" />
 
         <div class="actions">
-          <button class="primary" onclick={save} disabled={busy}>
+          <button class="primary" bind:this={saveButton} onclick={save} disabled={busy}>
             {busy ? "Saving…" : "Save"}
           </button>
-          <button class="quiet" onclick={() => (editing = false)} disabled={busy}>
+          <button class="quiet" onclick={stopEditing} disabled={busy}>
             Cancel
           </button>
         </div>
@@ -305,18 +345,27 @@
     {/if}
 
     {#if editable && !editing}
-      <div class="actions">
+      <div
+        class="actions"
+        role={confirmingDelete ? "group" : undefined}
+        aria-labelledby={confirmingDelete ? `confirm-${bookmark.id}` : undefined}
+      >
         {#if confirmingDelete}
-          <span class="confirm">Delete this bookmark?</span>
+          <span class="confirm" id="confirm-{bookmark.id}">Delete this bookmark?</span>
           <button class="danger" onclick={remove} disabled={busy}>
             {busy ? "Deleting…" : "Delete"}
           </button>
-          <button class="quiet" onclick={() => (confirmingDelete = false)} disabled={busy}>
+          <button
+            class="quiet"
+            bind:this={keepButton}
+            onclick={stopDeleting}
+            disabled={busy}
+          >
             Keep
           </button>
         {:else}
-          <button class="quiet" onclick={startEditing}>Edit</button>
-          <button class="quiet danger" onclick={() => (confirmingDelete = true)}>
+          <button class="quiet" bind:this={editButton} onclick={startEditing}>Edit</button>
+          <button class="quiet danger" bind:this={deleteButton} onclick={startDeleting}>
             Delete
           </button>
         {/if}
@@ -419,15 +468,13 @@
     color: var(--text-muted);
   }
 
-  /* An excerpt is the article's opening, not a summary: shown a shade lighter
-     and clamped, so it reads as a preview rather than as the author's words. */
+  /* An excerpt is the article's opening, not a summary: clamped, so it reads as a preview rather than as the author's words. */
   .excerpt {
     display: -webkit-box;
     -webkit-line-clamp: 3;
     line-clamp: 3;
     -webkit-box-orient: vertical;
     overflow: hidden;
-    opacity: 0.85;
   }
 
   .snippet {
@@ -496,7 +543,7 @@
 
   .new-tag input {
     width: 8rem;
-    border-color: var(--border);
+    border-color: var(--border-input);
     color: var(--text);
   }
 
@@ -518,8 +565,7 @@
      scoping with :global, inside .notes so the reach stops at a note.
 
      A note is commentary on somebody else's page, a paragraph or two in a
-     card, so the styling keeps it that size: headings barely larger than the
-     text, tight margins, nothing that competes with the bookmark's own
+     card, so the styling keeps it that size: tight margins, nothing that competes with the bookmark's own
      title. */
   .notes :global(:first-child) {
     margin-top: 0;
@@ -536,17 +582,6 @@
   .notes :global(pre),
   .notes :global(table) {
     margin: 0.5rem 0;
-  }
-
-  .notes :global(h1),
-  .notes :global(h2),
-  .notes :global(h3),
-  .notes :global(h4),
-  .notes :global(h5),
-  .notes :global(h6) {
-    margin: 0.6rem 0 0.3rem;
-    font-size: 0.95rem;
-    line-height: 1.3;
   }
 
   .notes :global(ul),

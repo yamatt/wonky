@@ -125,8 +125,8 @@ func Plain(source string) string {
 	return strings.TrimSpace(sb.String())
 }
 
-// safeRenderer takes over the two nodes whose destination a browser would act
-// on. Everything else keeps goldmark's own rendering.
+// safeRenderer takes over the nodes whose destination a browser would act on,
+// raw HTML, and headings. Everything else keeps goldmark's own rendering.
 type safeRenderer struct{}
 
 func (safeRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
@@ -135,6 +135,19 @@ func (safeRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
 	reg.Register(ast.KindImage, renderImage)
 	reg.Register(ast.KindRawHTML, renderHTMLAsText)
 	reg.Register(ast.KindHTMLBlock, renderHTMLAsText)
+	reg.Register(ast.KindHeading, renderHeading)
+}
+
+// renderHeading writes a heading as an ordinary paragraph. A note is a remark
+// on somebody else's page and has no sections of its own; a heading in one
+// would interrupt the outline of whatever page or feed the note appears in.
+func renderHeading(w util.BufWriter, source []byte, node ast.Node, entering bool) (ast.WalkStatus, error) {
+	if entering {
+		_, _ = w.WriteString("<p>")
+	} else {
+		_, _ = w.WriteString("</p>\n")
+	}
+	return ast.WalkContinue, nil
 }
 
 // renderLink writes a link, or just its text when the destination is not one

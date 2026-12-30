@@ -293,6 +293,36 @@ describe("BookmarkCard", () => {
     });
   });
 
+  describe("keyboard focus", () => {
+    const focused = () => document.activeElement?.textContent?.trim();
+
+    it("moves into the editor, and back to Edit on cancel or save", async () => {
+      updateBookmark.mockResolvedValue(bookmark());
+      const root = render({ bookmark: bookmark() });
+      for (const leave of ["Cancel", "Save"]) {
+        click(buttonWithText(root, "Edit"));
+        await vi.waitFor(() => expect(document.activeElement?.id).toBe("title-abc123def456"));
+        click(buttonWithText(root, leave));
+        await vi.waitFor(() => expect(focused()).toBe("Edit"));
+      }
+    });
+
+    it("moves to Keep when asked to confirm, and back to Delete after", async () => {
+      const root = render({ bookmark: bookmark() });
+      click(buttonWithText(root, "Delete"));
+      await vi.waitFor(() => expect(focused()).toBe("Keep"));
+      click(buttonWithText(root, "Keep"));
+      await vi.waitFor(() => expect(focused()).toBe("Delete"));
+    });
+  });
+
+  it("keeps the screenshot's duplicate link from the keyboard and screen readers", () => {
+    const root = render({ bookmark: bookmark({ metadata: { screenshot_path: "/media/a.png" } }) });
+    const shot = root.querySelector("a.shot")!;
+    expect(shot.getAttribute("tabindex")).toBe("-1");
+    expect(shot.getAttribute("aria-hidden")).toBe("true");
+  });
+
   it("calls onfilter when a tag chip is clicked", () => {
     const onfilter = vi.fn();
     const root = render({ bookmark: bookmark({ tags: ["read-later"] }), onfilter });

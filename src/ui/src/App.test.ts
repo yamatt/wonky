@@ -353,6 +353,66 @@ describe("search", () => {
   });
 });
 
+describe("keeping keyboard and screen reader users in place", () => {
+  beforeEach(() => {
+    getSession.mockResolvedValue(session({ authenticated: true }));
+    listTags.mockResolvedValue({ items: [tagCount("go", 1)] });
+  });
+
+  it("says nothing matched, rather than nothing saved, for an empty search", async () => {
+    history.pushState({}, "", "/?q=zzz");
+    listBookmarks.mockResolvedValue(page([]));
+    const root = await render();
+    expect(root.querySelector(".banner")?.textContent).toContain("Nothing matches “zzz”");
+    expect(root.textContent).not.toContain("Nothing saved yet");
+  });
+
+  it("announces changes in one status element that stays on the page", async () => {
+    listBookmarks.mockResolvedValue(page([bookmark({ tags: ["go"] })]));
+    const root = await render();
+    const status = root.querySelector('[role="status"]')!;
+    expect(status.textContent).toBe("1 bookmark");
+    click(root.querySelector("button.tag"));
+    expect(status.textContent).toBe("Loading bookmarks…");
+    await vi.waitFor(() => expect(status.textContent).toBe("1 bookmark tagged go"));
+    expect(root.querySelector('[role="status"]')).toBe(status);
+  });
+
+  it("keeps the focus on a card's tag while filtering by it", async () => {
+    listBookmarks.mockResolvedValue(page([bookmark({ tags: ["go"] })]));
+    const root = await render();
+    const chip = root.querySelector<HTMLButtonElement>("button.tag")!;
+    chip.focus();
+    click(chip);
+    await vi.waitFor(() => expect(root.querySelector(".grid")?.getAttribute("aria-busy")).toBe("false"));
+    expect(document.activeElement).toBe(chip);
+  });
+
+  it("moves to the search box when the search is cleared", async () => {
+    history.pushState({}, "", "/?q=svelte");
+    listBookmarks.mockResolvedValue(page([bookmark()]));
+    const root = await render();
+    click(buttonWithText(root, "Clear"));
+    expect(document.activeElement?.id).toBe("q");
+  });
+
+  it("moves to the next bookmark after a delete, and to main after the last", async () => {
+    deleteBookmark.mockResolvedValue(undefined);
+    listBookmarks.mockResolvedValue(
+      page([bookmark({ id: "a", metadata: { title: "First" } }), bookmark({ id: "b", metadata: { title: "Second" } })]),
+    );
+    const root = await render();
+    const deleteFirst = () => {
+      click(root.querySelector("article button.danger"));
+      click(root.querySelector("article button.danger"));
+    };
+    deleteFirst();
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Second"));
+    deleteFirst();
+    await vi.waitFor(() => expect(document.activeElement?.tagName).toBe("MAIN"));
+  });
+});
+
 describe("pagination", () => {
   it("appends more results and hides the button once everything is shown", async () => {
     getSession.mockResolvedValue(session());

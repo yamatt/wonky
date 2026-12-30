@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import AddBookmark from "./lib/components/AddBookmark.svelte";
   import BookmarkCard from "./lib/components/BookmarkCard.svelte";
   import FollowFooter from "./lib/components/FollowFooter.svelte";
@@ -34,6 +35,28 @@
 
   // Results are ordered by relevance while searching, by date otherwise.
   const searching = $derived(query.trim() !== "");
+
+  // Read out by screen readers as the list changes. The element holding it is
+  // always on the page: one added along with its text often goes unannounced.
+  const status = $derived.by(() => {
+    if (loading) return "Loading bookmarks…";
+    // Errors are alerts, and announce themselves.
+    if (error) return "";
+    const count = `${total} ${total === 1 ? "bookmark" : "bookmarks"}`;
+    const tagged = activeTag ? ` tagged ${activeTag}` : "";
+    const matching = searching ? ` matching “${query.trim()}”` : "";
+    return count + tagged + matching;
+  });
+
+  let main = $state<HTMLElement>();
+  let searchInput = $state<HTMLInputElement>();
+
+  /** Focus a bookmark's title by position, or the page if there is none. */
+  async function focusBookmark(index: number) {
+    await tick();
+    const titles = main?.querySelectorAll<HTMLElement>("article h2 a") ?? [];
+    (titles[Math.min(index, titles.length - 1)] ?? main)?.focus();
+  }
 
   /** The current filter state, as the API wants it. */
   function listArgs(offset: number) {
@@ -97,6 +120,9 @@
     // The tag list sits below the bookmarks, so go up to what it just filtered.
     window.scrollTo({ top: 0 });
     await reloadList();
+    // "Show everything" goes away once pressed, as can the card a tag was on.
+    await tick();
+    if (document.activeElement === document.body) main?.focus({ preventScroll: true });
   }
 
   // Searching happens as you type, so the request is held back briefly rather
@@ -121,6 +147,8 @@
 
   async function clearSearch() {
     query = "";
+    // The button goes away with the query.
+    searchInput?.focus();
     await runSearch();
   }
 
@@ -195,10 +223,13 @@
   }
 
   function onRemoved(id: string) {
+    const index = bookmarks.findIndex((b) => b.id === id);
     bookmarks = bookmarks.filter((b) => b.id !== id);
     total = Math.max(0, total - 1);
     offset = Math.max(0, offset - 1);
     refreshTags();
+    // The card took the focus with it, so move on to the one in its place.
+    focusBookmark(index);
   }
 
   async function signOut() {
@@ -238,7 +269,9 @@
   <SiteDescription />
 </header>
 
-<main>
+<main bind:this={main} tabindex="-1">
+  <p class="visually-hidden" role="status">{status}</p>
+
   {#if authError}
     <p class="banner error" role="alert">Sign-in failed: {authError}</p>
   {/if}
@@ -252,6 +285,7 @@
       <label class="visually-hidden" for="q">Search bookmarks</label>
       <input
         id="q"
+        bind:this={searchInput}
         type="search"
         name="q"
         placeholder="Search titles, notes and article text…"
@@ -264,7 +298,7 @@
       {/if}
     </form>
     {#if searching && !loading}
-      <p class="resultcount" aria-live="polite">
+      <p class="resultcount">
         {total}
         {total === 1 ? "result" : "results"} for “{query.trim()}”, best match first
       </p>
@@ -280,22 +314,26 @@
     </p>
   {/if}
 
-  {#if loading}
+  <!-- A list already on screen stays there while the next one loads, so the
+       tag that was just pressed keeps the focus. -->
+  {#if loading && bookmarks.length === 0}
     <p class="banner">Loading bookmarks…</p>
   {:else if error}
     <p class="banner error" role="alert">{error}</p>
   {:else if bookmarks.length === 0}
     <p class="banner">
       {#if activeTag}
-        Nothing tagged <strong>{activeTag}</strong>.
+        Nothing tagged <strong>{activeTag}</strong>{#if searching}{" "}matches “{query.trim()}”{/if}.
         <button class="quiet" onclick={() => filterBy("")}>Show everything</button>
+      {:else if searching}
+        Nothing matches “{query.trim()}”.
       {:else}
         Nothing saved yet.
         {#if !canEdit}Sign in to add the first bookmark.{/if}
       {/if}
     </p>
   {:else}
-    <div class="grid">
+    <div class="grid" aria-busy={loading}>
       {#each bookmarks as bookmark (bookmark.id)}
         <BookmarkCard
           {bookmark}
@@ -390,6 +428,11 @@
     gap: 1.25rem;
   }
 
+  /* Focused only from script, when what had the focus has gone. */
+  main:focus {
+    outline: none;
+  }
+
   search {
     display: block;
   }
@@ -405,7 +448,7 @@
     min-width: 0;
     font: inherit;
     padding: 0.5rem 0.75rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-input);
     border-radius: 0.5rem;
     background: var(--surface);
     color: var(--text);
@@ -454,6 +497,10 @@
     font-size: 0.74rem;
     opacity: 0.65;
     font-variant-numeric: tabular-nums;
+  }
+
+  .filters button.active .count {
+    opacity: 1;
   }
 
   .grid {
