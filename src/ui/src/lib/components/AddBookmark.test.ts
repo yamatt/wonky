@@ -27,7 +27,7 @@ let instance: ReturnType<typeof mount> | undefined;
 function render(onsaved: (b: Bookmark) => void = () => {}) {
   target = document.createElement("div");
   document.body.appendChild(target);
-  instance = mount(AddBookmark, { target, props: { onsaved } });
+  instance = mount(AddBookmark, { target, props: { onsaved, onclose: () => {} } });
   flushSync();
   return target;
 }

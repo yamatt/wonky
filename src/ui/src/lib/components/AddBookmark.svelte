@@ -6,9 +6,11 @@
   interface Props {
     /** Called with the saved bookmark so the list can show it at once. */
     onsaved: (bookmark: Bookmark) => void;
+    /** Called when the form is closed without saving. */
+    onclose: () => void;
   }
 
-  let { onsaved }: Props = $props();
+  let { onsaved, onclose }: Props = $props();
 
   let url = $state("");
   let notes = $state("");
@@ -91,6 +93,7 @@
     >
       {saving ? "Saving…" : "Save"}
     </button>
+    <button class="quiet" type="button" onclick={onclose}>Close</button>
     <span class="hint">The title, description and screenshot are fetched for you.</span>
   </div>
 
