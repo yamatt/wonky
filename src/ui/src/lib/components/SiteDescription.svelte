@@ -30,9 +30,8 @@
 
 <style>
   .description {
-    max-width: 72rem;
-    margin: 0 auto;
-    padding: 0 1.25rem 0.8rem;
+    /* Lets a wide code block scroll rather than widen the page. */
+    min-width: 0;
     color: var(--text-muted);
     font-size: 0.92rem;
   }

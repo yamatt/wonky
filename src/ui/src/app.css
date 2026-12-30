@@ -5,6 +5,9 @@
   --surface: #ffffff;
   --surface-sunken: #f0eeea;
   --border: #e0ddd6;
+  /* The edge of a field is all that shows where to type, so unlike a card's
+     border it has to reach 3:1 against what is around it. */
+  --border-input: #8c867a;
   --text: #1d1b16;
   --text-muted: #6b665c;
   --accent: #8a5a2b;
@@ -27,6 +30,7 @@
     --surface: #211f1c;
     --surface-sunken: #2a2824;
     --border: #38352f;
+    --border-input: #857e72;
     --text: #ece9e3;
     --text-muted: #a39d92;
     --accent: #d9a05b;
@@ -38,6 +42,12 @@
     --mark-text: #f7f0e4;
     --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 4px 12px rgb(0 0 0 / 20%);
   }
+}
+
+/* Room for the sticky header, so that moving to something with the keyboard
+   never scrolls it underneath. */
+html {
+  scroll-padding-top: 5.5rem;
 }
 
 * {
@@ -110,7 +120,7 @@ input[type="text"],
 textarea {
   width: 100%;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-input);
   border-radius: var(--radius);
   padding: 0.55rem 0.7rem;
 }

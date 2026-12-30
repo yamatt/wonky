@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import AddBookmark from "./lib/components/AddBookmark.svelte";
   import BookmarkCard from "./lib/components/BookmarkCard.svelte";
   import FollowFooter from "./lib/components/FollowFooter.svelte";
@@ -34,6 +35,39 @@
 
   // Results are ordered by relevance while searching, by date otherwise.
   const searching = $derived(query.trim() !== "");
+
+  // Read out by screen readers as the list changes. The element holding it is
+  // always on the page: one added along with its text often goes unannounced.
+  const status = $derived.by(() => {
+    if (loading) return "Loading bookmarks…";
+    // Errors are alerts, and announce themselves.
+    if (error) return "";
+    const count = `${total} ${total === 1 ? "bookmark" : "bookmarks"}`;
+    const tagged = activeTag ? ` tagged ${activeTag}` : "";
+    const matching = searching ? ` matching “${query.trim()}”` : "";
+    return count + tagged + matching;
+  });
+
+  // Tells tabs, history entries and bookmarks of filtered views apart.
+  const pageTitle = $derived(
+    [searching ? `“${query.trim()}”` : "", activeTag ? `Tagged ${activeTag}` : "", "Wonky"]
+      .filter(Boolean)
+      .join(" · "),
+  );
+
+  let main = $state<HTMLElement>();
+  let searchInput = $state<HTMLInputElement>();
+  let moreButton = $state<HTMLButtonElement>();
+  let addButton = $state<HTMLButtonElement>();
+  let addForm = $state<AddBookmark>();
+  let signInLink = $state<HTMLAnchorElement>();
+
+  /** Focus a bookmark's title by position, or the page if there is none. */
+  async function focusBookmark(index: number) {
+    await tick();
+    const titles = main?.querySelectorAll<HTMLElement>("article h2 a") ?? [];
+    (titles[Math.min(index, titles.length - 1)] ?? main)?.focus();
+  }
 
   /** The current filter state, as the API wants it. */
   function listArgs(offset: number) {
@@ -97,6 +131,9 @@
     // The tag list sits below the bookmarks, so go up to what it just filtered.
     window.scrollTo({ top: 0 });
     await reloadList();
+    // "Show everything" goes away once pressed, as can the card a tag was on.
+    await tick();
+    if (document.activeElement === document.body) main?.focus({ preventScroll: true });
   }
 
   // Searching happens as you type, so the request is held back briefly rather
@@ -121,6 +158,8 @@
 
   async function clearSearch() {
     query = "";
+    // The button goes away with the query.
+    searchInput?.focus();
     await runSearch();
   }
 
@@ -150,6 +189,7 @@
   async function loadMore() {
     if (loadingMore || !hasMore) return;
     loadingMore = true;
+    const firstNew = bookmarks.length;
     try {
       const page = await listBookmarks(listArgs(offset));
       bookmarks = [...bookmarks, ...page.items];
@@ -160,9 +200,28 @@
     } finally {
       loadingMore = false;
     }
+    // The button was disabled while it worked, and may now be gone. Carry on
+    // from the first bookmark it added, unless the reader has moved elsewhere.
+    if (document.activeElement === document.body || document.activeElement === moreButton) {
+      await focusBookmark(firstNew);
+    }
   }
 
-  function onSaved(saved: Bookmark) {
+  // The form is hidden rather than removed when closed, so closing it by
+  // mistake does not lose what was typed.
+  let adding = $state(false);
+
+  async function toggleAdding() {
+    adding = !adding;
+    if (!adding) return;
+    await tick();
+    // The header is always in reach, but the form is at the top of the page.
+    window.scrollTo({ top: 0 });
+    addForm?.focus();
+  }
+
+  async function onSaved(saved: Bookmark) {
+    adding = false;
     const existing = bookmarks.findIndex((b) => b.id === saved.id);
     if (existing >= 0) {
       bookmarks[existing] = saved;
@@ -174,6 +233,9 @@
     refreshTags();
     // Metadata is filled in by a background fetch, so look again shortly.
     setTimeout(() => refresh(saved.id), 2500);
+    // The form had the focus, and has just been hidden.
+    await tick();
+    addButton?.focus();
   }
 
   async function refresh(id: string) {
@@ -195,15 +257,22 @@
   }
 
   function onRemoved(id: string) {
+    const index = bookmarks.findIndex((b) => b.id === id);
     bookmarks = bookmarks.filter((b) => b.id !== id);
     total = Math.max(0, total - 1);
     offset = Math.max(0, offset - 1);
     refreshTags();
+    // The card took the focus with it, so move on to the one in its place.
+    focusBookmark(index);
   }
 
   async function signOut() {
     await logout();
     session = { authenticated: false };
+    // Sign in takes the place of the button that was pressed.
+    adding = false;
+    await tick();
+    signInLink?.focus();
   }
 
   function describe(err: unknown): string {
@@ -222,36 +291,57 @@
   load();
 </script>
 
+<svelte:head>
+  <title>{pageTitle}</title>
+</svelte:head>
+
 <header>
   <div class="bar">
     <h1>Wonky</h1>
-    <nav>
+    <nav aria-label="Site">
       <a class="feed" href="/feed.xml" title="RSS feed of these bookmarks">Feed</a>
       {#if session.authenticated}
+        <button
+          class="primary add"
+          bind:this={addButton}
+          onclick={toggleAdding}
+          aria-expanded={adding}
+          aria-controls="add-bookmark">Add</button
+        >
         <span class="who">{session.name ?? "Signed in"}</span>
         <button class="quiet" onclick={signOut}>Sign out</button>
       {:else}
-        <a class="signin" href={loginURL()}>Sign in</a>
+        <a class="signin" bind:this={signInLink} href={loginURL()}>Sign in</a>
       {/if}
     </nav>
   </div>
-  <SiteDescription />
 </header>
 
-<main>
+<main bind:this={main} tabindex="-1">
+  <p class="visually-hidden" role="status">{status}</p>
+  <!-- Links that open a new tab, here and in notes, are described by this. -->
+  <span id="new-tab" hidden>Opens in a new tab</span>
+
+  <!-- Not in the header, which stays on screen: a long description would take
+       the page over. -->
+  <SiteDescription />
+
   {#if authError}
     <p class="banner error" role="alert">Sign-in failed: {authError}</p>
   {/if}
 
   {#if canEdit}
-    <AddBookmark onsaved={onSaved} />
+    <div id="add-bookmark" hidden={!adding}>
+      <AddBookmark bind:this={addForm} onsaved={onSaved} />
+    </div>
   {/if}
 
   <search>
-    <form class="searchbar" role="search" onsubmit={(e) => { e.preventDefault(); runSearch(); }}>
+    <form class="searchbar" onsubmit={(e) => { e.preventDefault(); runSearch(); }}>
       <label class="visually-hidden" for="q">Search bookmarks</label>
       <input
         id="q"
+        bind:this={searchInput}
         type="search"
         name="q"
         placeholder="Search titles, notes and article text…"
@@ -264,7 +354,7 @@
       {/if}
     </form>
     {#if searching && !loading}
-      <p class="resultcount" aria-live="polite">
+      <p class="resultcount">
         {total}
         {total === 1 ? "result" : "results"} for “{query.trim()}”, best match first
       </p>
@@ -280,36 +370,44 @@
     </p>
   {/if}
 
-  {#if loading}
+  <!-- A list already on screen stays there while the next one loads, so the
+       tag that was just pressed keeps the focus. -->
+  {#if loading && bookmarks.length === 0}
     <p class="banner">Loading bookmarks…</p>
   {:else if error}
     <p class="banner error" role="alert">{error}</p>
   {:else if bookmarks.length === 0}
     <p class="banner">
       {#if activeTag}
-        Nothing tagged <strong>{activeTag}</strong>.
+        Nothing tagged <strong>{activeTag}</strong>{#if searching}{" "}matches “{query.trim()}”{/if}.
         <button class="quiet" onclick={() => filterBy("")}>Show everything</button>
+      {:else if searching}
+        Nothing matches “{query.trim()}”.
       {:else}
         Nothing saved yet.
         {#if !canEdit}Sign in to add the first bookmark.{/if}
       {/if}
     </p>
   {:else}
-    <div class="grid">
+    <!-- The role looks redundant, but Safari stops treating a list as one once
+         its bullets are styled away. -->
+    <ul class="grid" role="list" aria-busy={loading}>
       {#each bookmarks as bookmark (bookmark.id)}
-        <BookmarkCard
-          {bookmark}
-          editable={canEdit}
-          onchanged={onChanged}
-          onremoved={onRemoved}
-          onfilter={filterBy}
-        />
+        <li>
+          <BookmarkCard
+            {bookmark}
+            editable={canEdit}
+            onchanged={onChanged}
+            onremoved={onRemoved}
+            onfilter={filterBy}
+          />
+        </li>
       {/each}
-    </div>
+    </ul>
 
     {#if hasMore}
       <div class="more">
-        <button onclick={loadMore} disabled={loadingMore}>
+        <button bind:this={moreButton} onclick={loadMore} disabled={loadingMore}>
           {loadingMore ? "Loading…" : `Show more (${total - bookmarks.length} left)`}
         </button>
       </div>
@@ -318,7 +416,11 @@
 
   {#if tags.length > 0}
     <nav class="filters" aria-label="Filter by tag">
-      <button class={{ active: activeTag === "" }} onclick={() => filterBy("")}>
+      <button
+        class={{ active: activeTag === "" }}
+        onclick={() => filterBy("")}
+        aria-pressed={activeTag === ""}
+      >
         All
       </button>
       {#each sortedTags as tag (tag.tag)}
@@ -378,6 +480,10 @@
     text-decoration: underline;
   }
 
+  nav .add {
+    padding: 0.3rem 0.75rem;
+  }
+
   .who {
     color: var(--text-muted);
   }
@@ -388,6 +494,11 @@
     padding: 1.25rem 1.25rem 4rem;
     display: grid;
     gap: 1.25rem;
+  }
+
+  /* Focused only from script, when what had the focus has gone. */
+  main:focus {
+    outline: none;
   }
 
   search {
@@ -405,7 +516,7 @@
     min-width: 0;
     font: inherit;
     padding: 0.5rem 0.75rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-input);
     border-radius: 0.5rem;
     background: var(--surface);
     color: var(--text);
@@ -456,10 +567,23 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .filters button.active .count {
+    opacity: 1;
+  }
+
   .grid {
+    list-style: none;
+    margin: 0;
+    padding: 0;
     display: grid;
     gap: 1rem;
     grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+  }
+
+  /* Stretches each card to the height of its row. */
+  .grid > li {
+    display: grid;
+    min-width: 0;
   }
 
   .banner {

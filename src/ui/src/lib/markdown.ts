@@ -20,9 +20,13 @@
 //     images from this origin only — the same reason favicons are cached here
 //     rather than hotlinked — so a remote <img> would show a broken picture
 //     and tell its host who is reading.
+//   - Headings render as ordinary paragraphs. A note is a remark on somebody
+//     else's page and the site description is a line or two, so neither has
+//     sections of its own, and a heading in one would interrupt the outline
+//     that people using a screen reader navigate the page by.
 //   - Links may only go somewhere a link can sensibly go: http, https, mailto
 //     or somewhere on this instance.
-import { Marked, type Tokens } from "marked";
+import { Marked, Renderer, type Tokens } from "marked";
 import DOMPurify from "dompurify";
 
 /** Schemes a note may link to. Anything else is not a navigation. */
@@ -85,10 +89,11 @@ function escapeHTML(value: string): string {
 /**
  * linkAttributes marks up a link that leaves this instance: no endorsement for
  * search engines, no window handle or referrer for the page at the other end,
- * and a tab of its own so a reader does not lose their place in the list.
+ * and a tab of its own so a reader does not lose their place in the list. The
+ * page holds the words "Opens in a new tab" under the id it is described by.
  */
 function linkAttributes(external: boolean): string {
-  return external ? ` rel="nofollow noopener noreferrer" target="_blank"` : "";
+  return external ? ` rel="nofollow noopener noreferrer" target="_blank" aria-describedby="new-tab"` : "";
 }
 
 const md = new Marked({
@@ -115,6 +120,26 @@ const md = new Marked({
       return `<a${attribute("href", target.href)}${linkAttributes(target.external)}>${escapeHTML(label)}</a>`;
     },
 
+    heading(this: { parser: { parseInline(tokens: Tokens.Generic[]): string } }, token: Tokens.Heading) {
+      return `<p>${this.parser.parseInline(token.tokens)}</p>\n`;
+    },
+
+    // A code block or table can be wider than the card and scroll sideways.
+    // Not every browser lets the keyboard scroll one unless it can be focused.
+    code(token: Tokens.Code) {
+      return Renderer.prototype.code.call(this, token).replace("<pre>", '<pre tabindex="0">');
+    },
+    table(token: Tokens.Table) {
+      return Renderer.prototype.table.call(this, token).replace("<table>", '<table tabindex="0">');
+    },
+
+    // The box is the only thing that says whether an item is done, so it needs
+    // a name. It cannot be ticked here, only read.
+    checkbox(token: Tokens.Checkbox) {
+      const [label, checked] = token.checked ? ["Done", " checked"] : ["To do", ""];
+      return `<input type="checkbox" disabled${checked} aria-label="${label}"> `;
+    },
+
     // Raw HTML in the source, block and inline alike, becomes the text it
     // looks like. The server's renderer does the same; neither is a place to
     // host someone's markup, and neither should eat their words either.
@@ -135,11 +160,13 @@ const sanitizeOptions = {
     "p", "br", "hr",
     "strong", "em", "del", "code", "pre", "blockquote",
     "ul", "ol", "li", "input",
-    "h1", "h2", "h3", "h4", "h5", "h6",
     "table", "thead", "tbody", "tr", "th", "td",
     "a",
   ],
-  ALLOWED_ATTR: ["href", "title", "rel", "target", "class", "align", "type", "checked", "disabled"],
+  ALLOWED_ATTR: [
+    "href", "title", "rel", "target", "class", "align", "type", "checked", "disabled",
+    "tabindex", "aria-label", "aria-describedby",
+  ],
   ALLOW_DATA_ATTR: false,
   ALLOW_ARIA_ATTR: false,
 };

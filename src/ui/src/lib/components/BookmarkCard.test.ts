@@ -231,7 +231,7 @@ describe("BookmarkCard", () => {
       const onfilter = vi.fn();
       const root = render({ bookmark: bookmark(), onchanged, onfilter });
 
-      click(root.querySelector('[aria-label="Remove tag go"]'));
+      click(root.querySelector('[aria-label^="Remove tag go from"]'));
       await vi.waitFor(() => expect(onchanged).toHaveBeenCalledWith(saved));
       expect(updateBookmark).toHaveBeenCalledWith("abc123def456", { tags: ["svelte"] });
       expect(onfilter).not.toHaveBeenCalled();
@@ -241,7 +241,7 @@ describe("BookmarkCard", () => {
       updateBookmark.mockResolvedValue(bookmark({ tags: ["go", "rss", "svelte"] }));
       const root = render({ bookmark: bookmark() });
 
-      click(root.querySelector('[aria-label="Add a tag"]'));
+      click(root.querySelector('[aria-label^="Add a tag to"]'));
       const input = typeTag(root, " rss ");
       submit(root);
       await vi.waitFor(() =>
@@ -262,7 +262,7 @@ describe("BookmarkCard", () => {
       );
       const root = render({ bookmark: bookmark() });
 
-      click(root.querySelector('[aria-label="Add a tag"]'));
+      click(root.querySelector('[aria-label^="Add a tag to"]'));
       const input = typeTag(root, "rss");
       submit(root);
       await vi.waitFor(() =>
@@ -273,7 +273,7 @@ describe("BookmarkCard", () => {
 
     it("closes on Escape without saving", () => {
       const root = render({ bookmark: bookmark() });
-      click(root.querySelector('[aria-label="Add a tag"]'));
+      click(root.querySelector('[aria-label^="Add a tag to"]'));
       const input = typeTag(root, "rss");
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       flushSync();
@@ -283,14 +283,50 @@ describe("BookmarkCard", () => {
 
     it("offers + on a bookmark with no tags, and nothing to a visitor", () => {
       let root = render({ bookmark: bookmark({ tags: [] }) });
-      expect(root.querySelector('[aria-label="Add a tag"]')).not.toBeNull();
+      expect(root.querySelector('[aria-label^="Add a tag to"]')).not.toBeNull();
       unmount(instance!);
       target.remove();
 
       root = render({ bookmark: bookmark(), editable: false });
-      expect(root.querySelector('[aria-label="Add a tag"]')).toBeNull();
+      expect(root.querySelector('[aria-label^="Add a tag to"]')).toBeNull();
       expect(root.querySelector(".remove-tag")).toBeNull();
     });
+  });
+
+  describe("keyboard focus", () => {
+    const focused = () => document.activeElement?.textContent?.trim();
+
+    it("moves into the editor, and back to Edit on cancel or save", async () => {
+      updateBookmark.mockResolvedValue(bookmark());
+      const root = render({ bookmark: bookmark() });
+      for (const leave of ["Cancel", "Save"]) {
+        click(buttonWithText(root, "Edit"));
+        await vi.waitFor(() => expect(document.activeElement?.id).toBe("title-abc123def456"));
+        click(buttonWithText(root, leave));
+        await vi.waitFor(() => expect(focused()).toBe("Edit"));
+      }
+    });
+
+    it("moves to Keep when asked to confirm, and back to Delete after", async () => {
+      const root = render({ bookmark: bookmark() });
+      click(buttonWithText(root, "Delete"));
+      await vi.waitFor(() => expect(focused()).toBe("Keep"));
+      click(buttonWithText(root, "Keep"));
+      await vi.waitFor(() => expect(focused()).toBe("Delete"));
+    });
+  });
+
+  it("says which bookmark each button is for", () => {
+    const root = render({ bookmark: bookmark({ tags: ["go"], metadata: { title: "Thing" } }) });
+    const names = [...root.querySelectorAll("button[aria-label]")].map((b) => b.getAttribute("aria-label"));
+    expect(names).toEqual(["Remove tag go from Thing", "Add a tag to Thing", "Edit Thing", "Delete Thing"]);
+  });
+
+  it("keeps the screenshot's duplicate link from the keyboard and screen readers", () => {
+    const root = render({ bookmark: bookmark({ metadata: { screenshot_path: "/media/a.png" } }) });
+    const shot = root.querySelector("a.shot")!;
+    expect(shot.getAttribute("tabindex")).toBe("-1");
+    expect(shot.getAttribute("aria-hidden")).toBe("true");
   });
 
   it("calls onfilter when a tag chip is clicked", () => {

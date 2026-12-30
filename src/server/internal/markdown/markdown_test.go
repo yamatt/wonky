@@ -31,6 +31,12 @@ func TestRenderFormatsWhatPeopleType(t *testing.T) {
 			want:   "<p>First line.<br>\nSecond line.</p>",
 		},
 		{
+			// A note has no sections, so its words stay and the level goes.
+			name:   "headings are paragraphs",
+			source: "# One *big*\n\nTwo\n---\ntext",
+			want:   "<p>One <em>big</em></p>\n<p>Two</p>\n<p>text</p>",
+		},
+		{
 			name:   "bullets",
 			source: "- one\n- two",
 			want:   "<ul>\n<li>one</li>\n<li>two</li>\n</ul>",

@@ -26,14 +26,20 @@ describe("renderNotes: basics", () => {
     expect(root.querySelector("p br")).not.toBeNull();
   });
 
-  it("renders headings, lists, quotes and code", () => {
+  it("renders lists, quotes and code", () => {
     const root = dom(
-      renderNotes("# Title\n\n- one\n- two\n\n> quoted\n\n```\ncode()\n```"),
+      renderNotes("- one\n- two\n\n> quoted\n\n```\ncode()\n```"),
     );
-    expect(root.querySelector("h1")?.textContent).toBe("Title");
     expect(root.querySelectorAll("ul li")).toHaveLength(2);
     expect(root.querySelector("blockquote")?.textContent).toContain("quoted");
     expect(root.querySelector("pre code")?.textContent).toContain("code()");
+  });
+
+  it("renders headings as paragraphs, keeping their words", () => {
+    const root = dom(renderNotes("# One *big*\n\nTwo\n---\ntext"));
+    expect(root.querySelector("h1, h2, h3, h4, h5, h6")).toBeNull();
+    expect([...root.querySelectorAll("p")].map((p) => p.textContent)).toEqual(["One big", "Two", "text"]);
+    expect(root.querySelector("p em")?.textContent).toBe("big");
   });
 });
 
@@ -48,6 +54,13 @@ describe("renderNotes: GitHub-flavoured Markdown", () => {
     expect(root.querySelectorAll("table td")).toHaveLength(2);
   });
 
+  it("lets the keyboard reach what may need scrolling sideways", () => {
+    const root = dom(renderNotes("```js\ncode()\n```\n\n| a |\n|---|\n| 1 |"));
+    expect(root.querySelector("pre")?.getAttribute("tabindex")).toBe("0");
+    expect(root.querySelector("pre code")?.className).toBe("language-js");
+    expect(root.querySelector("table")?.getAttribute("tabindex")).toBe("0");
+  });
+
   it("renders task lists as disabled checkboxes", () => {
     const root = dom(renderNotes("- [x] done\n- [ ] todo"));
     const boxes = root.querySelectorAll<HTMLInputElement>("input[type=checkbox]");
@@ -55,6 +68,7 @@ describe("renderNotes: GitHub-flavoured Markdown", () => {
     expect(boxes[0].checked).toBe(true);
     expect(boxes[1].checked).toBe(false);
     expect([...boxes].every((b) => b.disabled)).toBe(true);
+    expect([...boxes].map((b) => b.getAttribute("aria-label"))).toEqual(["Done", "To do"]);
   });
 
   it("links bare URLs", () => {

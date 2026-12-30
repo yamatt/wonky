@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { createBookmark, RequestFailed, type Bookmark } from "../api/client";
   import { parseTags } from "../tags";
 
@@ -12,9 +13,15 @@
   let url = $state("");
   let notes = $state("");
   let tags = $state("");
-  let showDetails = $state(false);
   let saving = $state(false);
   let error = $state<string | null>(null);
+  let urlInput = $state<HTMLInputElement>();
+  let saveButton = $state<HTMLButtonElement>();
+
+  /** Put the cursor in the first field, for when the form is revealed. */
+  export function focus() {
+    urlInput?.focus({ preventScroll: true });
+  }
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -33,7 +40,6 @@
       url = "";
       notes = "";
       tags = "";
-      showDetails = false;
     } catch (err) {
       error =
         err instanceof RequestFailed
@@ -42,14 +48,21 @@
     } finally {
       saving = false;
     }
+    // Save is disabled while it works, which takes the focus off it. Go back
+    // to it to try again. After a success, onsaved decides what comes next.
+    await tick();
+    if (error && document.activeElement === document.body) {
+      saveButton?.focus();
+    }
   }
 </script>
 
 <form class="add" onsubmit={submit}>
-  <div class="row">
-    <label class="visually-hidden" for="add-url">URL to save</label>
+  <div class="field">
+    <label for="add-url">URL</label>
     <input
       id="add-url"
+      bind:this={urlInput}
       type="url"
       bind:value={url}
       placeholder="https://example.com/something-worth-keeping"
@@ -57,37 +70,29 @@
       autocomplete="off"
       spellcheck="false"
     />
-    <button class="primary" type="submit" disabled={saving || !url.trim()}>
-      {saving ? "Saving…" : "Save"}
-    </button>
   </div>
 
-  <div class="row secondary">
+  <div class="field">
+    <label for="add-notes">Note, in Markdown</label>
+    <textarea id="add-notes" bind:value={notes} placeholder="Why this is worth keeping"></textarea>
+  </div>
+
+  <div class="field">
+    <label for="add-tags">Tags, separated by commas</label>
+    <input id="add-tags" type="text" bind:value={tags} autocomplete="off" />
+  </div>
+
+  <div class="row">
     <button
-      class="quiet"
-      type="button"
-      onclick={() => (showDetails = !showDetails)}
-      aria-expanded={showDetails}
+      class="primary"
+      type="submit"
+      bind:this={saveButton}
+      disabled={saving || !url.trim()}
     >
-      {showDetails ? "Hide note and tags" : "Add a note or tags"}
+      {saving ? "Saving…" : "Save"}
     </button>
     <span class="hint">The title, description and screenshot are fetched for you.</span>
   </div>
-
-  {#if showDetails}
-    <label class="visually-hidden" for="add-notes">Note</label>
-    <textarea id="add-notes" bind:value={notes} placeholder="Why this is worth keeping"
-    ></textarea>
-
-    <label class="visually-hidden" for="add-tags">Tags</label>
-    <input
-      id="add-tags"
-      type="text"
-      bind:value={tags}
-      placeholder="Tags, separated by commas"
-      autocomplete="off"
-    />
-  {/if}
 
   {#if error}
     <p class="error" role="alert">{error}</p>
@@ -105,14 +110,20 @@
     gap: 0.6rem;
   }
 
-  .row {
-    display: flex;
-    gap: 0.6rem;
-    align-items: center;
+  .field {
+    display: grid;
+    gap: 0.25rem;
   }
 
-  .row.secondary {
+  .field label {
+    font-size: 0.85rem;
+    color: var(--text-muted);
+  }
+
+  .row {
+    display: flex;
     gap: 0.75rem;
+    align-items: center;
     flex-wrap: wrap;
   }
 
