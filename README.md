@@ -159,6 +159,39 @@ Pushes to `main` deploy automatically through [.github/workflows/deploy.yml](.gi
 | `FLY_API_TOKEN` | `fly tokens create deploy -x 8760h` |
 | `FLY_APP_NAME` | your app's name, passed to `flyctl deploy --app` |
 
+## Backups
+
+```sh
+wonky backup wonky-backup.tar.gz
+```
+
+This writes the database and the media directory to one archive. It reads the same `DB_PATH` and `MEDIA_DIR` as the server, and is safe to run while the server is up. Don't copy `wonky.db` by hand instead: recent writes may still be in `wonky.db-wal`.
+
+**Keep the archive private.** It holds the private key behind the instance's fediverse identity. It does not hold `SESSION_PRIVATE_KEY` or any other secret from the environment, so keep those separately.
+
+[.github/workflows/backup.yml](.github/workflows/backup.yml) does this every night on Fly.io and uploads the result to Backblaze B2 as `wonky/wonky-backup.tar.gz`. It overwrites the same file each time and relies on the bucket's own versioning for history. It can also be started by hand from the Actions tab. Besides the two deployment secrets above, it needs:
+
+| GitHub secret | |
+| --- | --- |
+| `B2_ACCOUNT_ID` | the B2 application key's ID |
+| `B2_ACCOUNT_KEY` | the B2 application key |
+| `B2_BUCKET_NAME` | the bucket, which should be private |
+
+### Restoring
+
+Download the archive from B2, then unpack it beside the live data, swap it in and restart. `fly.toml` names no app, so add `--app` to each command or set `FLY_APP` first:
+
+```sh
+fly machine start
+fly ssh sftp put wonky-backup.tar.gz /data/restore.tar.gz
+fly ssh console --command "sh -c 'set -e; cd /data; mkdir restore old; tar -xzf restore.tar.gz -C restore; mv wonky.db* media old/; mv restore/* .'"
+fly machine restart
+```
+
+The previous data is left in `/data/old`. Once the restored instance looks right, remove it with `fly ssh console --command "rm -r /data/old /data/restore /data/restore.tar.gz"`.
+
+If the backup holds a different fediverse key from the database it replaces, other servers will reject signatures for a while; see [docs.md](docs.md#the-keypair-is-the-instances-identity).
+
 ## Configuration
 
 | Variable | Default | |

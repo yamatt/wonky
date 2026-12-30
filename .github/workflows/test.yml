@@ -157,4 +157,9 @@ jobs:
             -d '{"type":"Follow","actor":"https://remote.example/users/a"}' \
             http://localhost:8080/ap/inbox)" = 401
 
+          # A backup taken from the running container has to hold a database.
+          docker exec wonky wonky backup /tmp/wonky-backup.tar.gz
+          docker cp wonky:/tmp/wonky-backup.tar.gz /tmp/wonky-backup.tar.gz
+          tar -xzOf /tmp/wonky-backup.tar.gz wonky.db > /dev/null
+
           docker rm -f wonky

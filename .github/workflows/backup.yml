@@ -1,0 +1,67 @@
+name: Backup
+
+# Not run on push, unlike a deploy: merging a change here usually redeploys the
+# app too, and the backup would race it for the machine.
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Back up to B2
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      FLY_APP: ${{ secrets.FLY_APP_NAME }}
+      REMOTE_FILE: /tmp/wonky-backup.tar.gz
+    steps:
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+
+      # Before the machine is woken, so it is not idling towards suspension
+      # while packages install.
+      - name: Install rclone
+        run: sudo apt-get update && sudo apt-get install -y rclone
+
+      - name: Get machine ID
+        id: machine
+        run: |
+          id="$(flyctl machines list --app "$FLY_APP" --json | jq -er '.[0].id')"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+      # The machine suspends when nobody is visiting.
+      - name: Start machine
+        env:
+          MACHINE_ID: ${{ steps.machine.outputs.id }}
+        run: |
+          flyctl machine start --app "$FLY_APP" "$MACHINE_ID"
+          flyctl machine wait --app "$FLY_APP" "$MACHINE_ID" --state started
+
+      - name: Write the backup
+        env:
+          MACHINE_ID: ${{ steps.machine.outputs.id }}
+        run: >
+          flyctl ssh console --app "$FLY_APP" --machine "$MACHINE_ID" --quiet
+          --command "/usr/local/bin/wonky backup $REMOTE_FILE"
+
+      - name: Download the backup
+        run: flyctl ssh sftp get --app "$FLY_APP" "$REMOTE_FILE" ./wonky-backup.tar.gz
+
+      # Yesterday's copy is overwritten below, so a truncated download must
+      # stop here. This reads the whole archive and fails without a database.
+      - name: Check the backup
+        run: tar -xzOf wonky-backup.tar.gz wonky.db > /dev/null
+
+      - name: Upload to B2
+        env:
+          RCLONE_B2_ACCOUNT: ${{ secrets.B2_ACCOUNT_ID }}
+          RCLONE_B2_KEY: ${{ secrets.B2_ACCOUNT_KEY }}
+          BUCKET: ${{ secrets.B2_BUCKET_NAME }}
+        run: rclone copyto wonky-backup.tar.gz ":b2:$BUCKET/wonky/wonky-backup.tar.gz"
