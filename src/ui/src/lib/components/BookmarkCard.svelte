@@ -205,7 +205,12 @@
 
   <div class="body">
     <h2>
-      <a href={bookmark.url} rel="noreferrer noopener" target="_blank">{title}</a>
+      <a
+        href={bookmark.url}
+        rel="noreferrer noopener"
+        target="_blank"
+        aria-describedby="new-tab">{title}</a
+      >
     </h2>
 
     <p class="meta">
@@ -243,6 +248,7 @@
             rel="noreferrer noopener"
             target="_blank"
             title={feed}
+            aria-describedby="new-tab"
             aria-label="RSS feed for {domainOf(bookmark.url)}">RSS</a
           ></span
         >
@@ -277,7 +283,7 @@
                 class="remove-tag"
                 onclick={() => removeTag(tag)}
                 disabled={busy}
-                aria-label="Remove tag {tag}"
+                aria-label="Remove tag {tag} from {title}"
                 title="Remove tag {tag}">×</button
               >
             {/if}
@@ -305,7 +311,7 @@
                 class="add-tag"
                 bind:this={addTagButton}
                 onclick={startAddingTag}
-                aria-label="Add a tag"
+                aria-label="Add a tag to {title}"
                 title="Add a tag">+</button
               >
             {/if}
@@ -364,8 +370,19 @@
             Keep
           </button>
         {:else}
-          <button class="quiet" bind:this={editButton} onclick={startEditing}>Edit</button>
-          <button class="quiet danger" bind:this={deleteButton} onclick={startDeleting}>
+          <!-- Every card has these two, so each says which bookmark is meant. -->
+          <button
+            class="quiet"
+            bind:this={editButton}
+            onclick={startEditing}
+            aria-label="Edit {title}">Edit</button
+          >
+          <button
+            class="quiet danger"
+            bind:this={deleteButton}
+            onclick={startDeleting}
+            aria-label="Delete {title}"
+          >
             Delete
           </button>
         {/if}
@@ -587,6 +604,11 @@
   .notes :global(ul),
   .notes :global(ol) {
     padding-left: 1.2rem;
+  }
+
+  /* The card is itself in a list, which would otherwise make these hollow. */
+  .notes > :global(ul) {
+    list-style-type: disc;
   }
 
   .notes :global(li) {

@@ -459,6 +459,45 @@ describe("keeping keyboard and screen reader users in place", () => {
   });
 });
 
+describe("saying what is what", () => {
+  beforeEach(() => {
+    getSession.mockResolvedValue(session());
+    listBookmarks.mockResolvedValue(page([bookmark({ tags: ["go"] })]));
+    listTags.mockResolvedValue({ items: [tagCount("go", 1)] });
+  });
+
+  it("names the filter and search in the page title", async () => {
+    history.pushState({}, "", "/?tag=go&q=svelte");
+    const root = await render();
+    expect(document.title).toBe("“svelte” · Tagged go · Wonky");
+    click(buttonWithText(root, "Show everything"));
+    await vi.waitFor(() => expect(document.title).toBe("“svelte” · Wonky"));
+  });
+
+  it("marks All as pressed when no tag is", async () => {
+    const root = await render();
+    const pressed = () =>
+      [...root.querySelectorAll(".filters button")].map((b) => b.getAttribute("aria-pressed"));
+    expect(pressed()).toEqual(["true", "false"]);
+    click(root.querySelectorAll(".filters button")[1]);
+    expect(pressed()).toEqual(["false", "true"]);
+  });
+
+  it("lists the bookmarks as a list, and describes links that open a new tab", async () => {
+    const root = await render();
+    expect(root.querySelectorAll("ul.grid > li > article")).toHaveLength(1);
+    const id = root.querySelector("h2 a")!.getAttribute("aria-describedby")!;
+    expect(document.getElementById(id)?.textContent).toBe("Opens in a new tab");
+  });
+
+  it("keeps the site description out of the sticky header", async () => {
+    getSite.mockResolvedValue({ description: "Things worth reading" });
+    const root = await render();
+    await vi.waitFor(() => expect(root.querySelector("main")?.textContent).toContain("Things worth reading"));
+    expect(root.querySelector("header")?.textContent).not.toContain("Things worth reading");
+  });
+});
+
 describe("pagination", () => {
   it("appends more results and hides the button once everything is shown", async () => {
     getSession.mockResolvedValue(session());

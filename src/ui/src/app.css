@@ -44,6 +44,12 @@
   }
 }
 
+/* Room for the sticky header, so that moving to something with the keyboard
+   never scrolls it underneath. */
+html {
+  scroll-padding-top: 5.5rem;
+}
+
 * {
   box-sizing: border-box;
 }

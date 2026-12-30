@@ -48,6 +48,13 @@
     return count + tagged + matching;
   });
 
+  // Tells tabs, history entries and bookmarks of filtered views apart.
+  const pageTitle = $derived(
+    [searching ? `“${query.trim()}”` : "", activeTag ? `Tagged ${activeTag}` : "", "Wonky"]
+      .filter(Boolean)
+      .join(" · "),
+  );
+
   let main = $state<HTMLElement>();
   let searchInput = $state<HTMLInputElement>();
   let moreButton = $state<HTMLButtonElement>();
@@ -284,10 +291,14 @@
   load();
 </script>
 
+<svelte:head>
+  <title>{pageTitle}</title>
+</svelte:head>
+
 <header>
   <div class="bar">
     <h1>Wonky</h1>
-    <nav>
+    <nav aria-label="Site">
       <a class="feed" href="/feed.xml" title="RSS feed of these bookmarks">Feed</a>
       {#if session.authenticated}
         <button
@@ -304,11 +315,16 @@
       {/if}
     </nav>
   </div>
-  <SiteDescription />
 </header>
 
 <main bind:this={main} tabindex="-1">
   <p class="visually-hidden" role="status">{status}</p>
+  <!-- Links that open a new tab, here and in notes, are described by this. -->
+  <span id="new-tab" hidden>Opens in a new tab</span>
+
+  <!-- Not in the header, which stays on screen: a long description would take
+       the page over. -->
+  <SiteDescription />
 
   {#if authError}
     <p class="banner error" role="alert">Sign-in failed: {authError}</p>
@@ -321,7 +337,7 @@
   {/if}
 
   <search>
-    <form class="searchbar" role="search" onsubmit={(e) => { e.preventDefault(); runSearch(); }}>
+    <form class="searchbar" onsubmit={(e) => { e.preventDefault(); runSearch(); }}>
       <label class="visually-hidden" for="q">Search bookmarks</label>
       <input
         id="q"
@@ -373,17 +389,21 @@
       {/if}
     </p>
   {:else}
-    <div class="grid" aria-busy={loading}>
+    <!-- The role looks redundant, but Safari stops treating a list as one once
+         its bullets are styled away. -->
+    <ul class="grid" role="list" aria-busy={loading}>
       {#each bookmarks as bookmark (bookmark.id)}
-        <BookmarkCard
-          {bookmark}
-          editable={canEdit}
-          onchanged={onChanged}
-          onremoved={onRemoved}
-          onfilter={filterBy}
-        />
+        <li>
+          <BookmarkCard
+            {bookmark}
+            editable={canEdit}
+            onchanged={onChanged}
+            onremoved={onRemoved}
+            onfilter={filterBy}
+          />
+        </li>
       {/each}
-    </div>
+    </ul>
 
     {#if hasMore}
       <div class="more">
@@ -396,7 +416,11 @@
 
   {#if tags.length > 0}
     <nav class="filters" aria-label="Filter by tag">
-      <button class={{ active: activeTag === "" }} onclick={() => filterBy("")}>
+      <button
+        class={{ active: activeTag === "" }}
+        onclick={() => filterBy("")}
+        aria-pressed={activeTag === ""}
+      >
         All
       </button>
       {#each sortedTags as tag (tag.tag)}
@@ -548,9 +572,18 @@
   }
 
   .grid {
+    list-style: none;
+    margin: 0;
+    padding: 0;
     display: grid;
     gap: 1rem;
     grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+  }
+
+  /* Stretches each card to the height of its row. */
+  .grid > li {
+    display: grid;
+    min-width: 0;
   }
 
   .banner {

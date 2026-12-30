@@ -54,6 +54,13 @@ describe("renderNotes: GitHub-flavoured Markdown", () => {
     expect(root.querySelectorAll("table td")).toHaveLength(2);
   });
 
+  it("lets the keyboard reach what may need scrolling sideways", () => {
+    const root = dom(renderNotes("```js\ncode()\n```\n\n| a |\n|---|\n| 1 |"));
+    expect(root.querySelector("pre")?.getAttribute("tabindex")).toBe("0");
+    expect(root.querySelector("pre code")?.className).toBe("language-js");
+    expect(root.querySelector("table")?.getAttribute("tabindex")).toBe("0");
+  });
+
   it("renders task lists as disabled checkboxes", () => {
     const root = dom(renderNotes("- [x] done\n- [ ] todo"));
     const boxes = root.querySelectorAll<HTMLInputElement>("input[type=checkbox]");

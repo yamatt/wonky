@@ -58,29 +58,29 @@
 </script>
 
 <form class="add" onsubmit={submit}>
-  <label class="visually-hidden" for="add-url">URL to save</label>
-  <input
-    id="add-url"
-    bind:this={urlInput}
-    type="url"
-    bind:value={url}
-    placeholder="https://example.com/something-worth-keeping"
-    required
-    autocomplete="off"
-    spellcheck="false"
-  />
+  <div class="field">
+    <label for="add-url">URL</label>
+    <input
+      id="add-url"
+      bind:this={urlInput}
+      type="url"
+      bind:value={url}
+      placeholder="https://example.com/something-worth-keeping"
+      required
+      autocomplete="off"
+      spellcheck="false"
+    />
+  </div>
 
-  <label class="visually-hidden" for="add-notes">Note</label>
-  <textarea id="add-notes" bind:value={notes} placeholder="Why this is worth keeping"></textarea>
+  <div class="field">
+    <label for="add-notes">Note, in Markdown</label>
+    <textarea id="add-notes" bind:value={notes} placeholder="Why this is worth keeping"></textarea>
+  </div>
 
-  <label class="visually-hidden" for="add-tags">Tags</label>
-  <input
-    id="add-tags"
-    type="text"
-    bind:value={tags}
-    placeholder="Tags, separated by commas"
-    autocomplete="off"
-  />
+  <div class="field">
+    <label for="add-tags">Tags, separated by commas</label>
+    <input id="add-tags" type="text" bind:value={tags} autocomplete="off" />
+  </div>
 
   <div class="row">
     <button
@@ -108,6 +108,16 @@
     padding: 1rem;
     display: grid;
     gap: 0.6rem;
+  }
+
+  .field {
+    display: grid;
+    gap: 0.25rem;
+  }
+
+  .field label {
+    font-size: 0.85rem;
+    color: var(--text-muted);
   }
 
   .row {
