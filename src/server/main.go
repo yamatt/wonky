@@ -1,5 +1,8 @@
 // Command wonky runs the bookmark service: one static binary holding the API,
 // the Svelte interface and the SQLite schema.
+//
+// With no arguments it serves. "wonky backup FILE" writes the database and
+// media to a single archive, and is safe while the server is running.
 package main
 
 import (
@@ -18,6 +21,7 @@ import (
 	"github.com/yamatt/wonky/src/server/internal/activitypub"
 	"github.com/yamatt/wonky/src/server/internal/api"
 	"github.com/yamatt/wonky/src/server/internal/auth"
+	"github.com/yamatt/wonky/src/server/internal/backup"
 	"github.com/yamatt/wonky/src/server/internal/config"
 	"github.com/yamatt/wonky/src/server/internal/enrich"
 	"github.com/yamatt/wonky/src/server/internal/store"
@@ -36,10 +40,42 @@ const enrichWorkers = 2
 const deliveryWorkers = 4
 
 func main() {
-	if err := run(); err != nil {
+	if err := command(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "wonky:", err)
 		os.Exit(1)
 	}
+}
+
+// command picks what to do from the arguments. Anything unrecognised is an
+// error: falling back to serving would start a second server on a live volume.
+func command(args []string) error {
+	switch {
+	case len(args) == 0:
+		return run()
+	case len(args) == 2 && args[0] == "backup":
+		return runBackup(args[1])
+	default:
+		return errors.New("usage: wonky [backup FILE]")
+	}
+}
+
+func runBackup(dest string) error {
+	cfg, err := config.Load(buildVersion())
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := backup.Write(ctx, cfg.DBPath, cfg.MediaDir, dest); err != nil {
+		return fmt.Errorf("backing up: %w", err)
+	}
+	info, err := os.Stat(dest)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("wrote %s (%d bytes)\n", dest, info.Size())
+	return nil
 }
 
 func run() error {
